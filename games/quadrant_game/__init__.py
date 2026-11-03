@@ -5,9 +5,18 @@ Recibe sus dependencias de entrada y salida a través de la función de fábrica
 """
 from __future__ import annotations
 import os
+from typing import Any
 from core.contracts import ISandInputPort, IProjectionOutputPort, ISandboxGame
+from core.procedural_seed import GenerativeSeed
 from .config_manager import ConfigManager
 from .game import QuadrantTherapyGame
+from .layered_game import LayeredQuadrantTherapyGame
+from .procedural_generator import ProceduralShapeGenerator
+from .shape_factory import (
+    CompositeTherapeuticShape,
+    TherapeuticShapeFactory,
+    TherapeuticPathFactory,
+)
 
 
 def create_game(
@@ -15,11 +24,15 @@ def create_game(
     output_port: IProjectionOutputPort,
     patient_id: str = "PACIENTE_01",
     env_file: str = "default.env",
+    seed: GenerativeSeed | str | int | None = None,
+    **kwargs: Any,
 ) -> ISandboxGame:
     """
-    Fábrica del juego de cuadrantes.
-    Inicializa los parámetros de configuración y adapta los puertos de red
-    según el perfil .env especificado, retornando una instancia de 'QuadrantTherapyGame'.
+    Fábrica del juego terapéutico.
+    Retorna una instancia de 'LayeredQuadrantTherapyGame' que hereda directamente
+    los dos modos del motor:
+      - Modo 1: Cuadrículas ('QuadrantTherapyGame' aislado)
+      - Modo 2: Capas Rasterizadas ('LayeredRendererMixin')
     """
     game_dir = os.path.dirname(os.path.abspath(__file__))
     config_mgr = ConfigManager(configs_dir=os.path.join(game_dir, "configs"))
@@ -28,12 +41,22 @@ def create_game(
 
     output_port.reconfigure_endpoint(cfg.OSC_HOST, cfg.OSC_TX_PORT)
 
-    return QuadrantTherapyGame(
+    return LayeredQuadrantTherapyGame(
         input_port=input_port,
         output_port=output_port,
         config_mgr=config_mgr,
         patient_id=patient_id,
+        session_seed=seed,
     )
 
 
-__all__ = ["QuadrantTherapyGame", "ConfigManager", "create_game"]
+__all__ = [
+    "QuadrantTherapyGame",
+    "LayeredQuadrantTherapyGame",
+    "ConfigManager",
+    "ProceduralShapeGenerator",
+    "CompositeTherapeuticShape",
+    "TherapeuticShapeFactory",
+    "TherapeuticPathFactory",
+    "create_game",
+]

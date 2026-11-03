@@ -25,7 +25,24 @@ from pythonosc.udp_client import SimpleUDPClient
 
 
 class MockCppEngine:
+    """
+    Simulador del motor Magic Sand implementado en C++.
+
+    Emula la interfaz de red UDP/OSC:
+      - Transmisor TX (puerto 7000 UDP): emite tramas de altura de arena en el endpoint '/sandbox/grid'.
+      - Receptor RX (puerto 7001 UDP): escucha comandos de proyección visual ('/render/...').
+      - Piloto automático (autopilot): modifica proceduralmente las alturas simulando la interacción física
+        del paciente según las metas proyectadas en el juego.
+    """
     def __init__(self, host: str = "127.0.0.1", tx_port: int = 7000, rx_port: int = 7001):
+        """
+        Inicializa el estado interno del simulador de motor C++.
+
+        Args:
+            host (str): Dirección IP local o remota de enlace.
+            tx_port (int): Puerto UDP de salida para emisión de alturas (/sandbox/grid).
+            rx_port (int): Puerto UDP de entrada para recepción de comandos visuales (/render/...).
+        """
         self.host = host
         self.tx_port = tx_port
         self.rx_port = rx_port
@@ -49,7 +66,16 @@ class MockCppEngine:
         self.server: BlockingOSCUDPServer | None = None
         self.server_thread: threading.Thread | None = None
 
-    def start_rx_server(self):
+    def start_rx_server(self) -> None:
+        """
+        Inicia el servidor UDP/OSC en un hilo secundario demonizado para recibir comandos visuales.
+
+        Mapea los endpoints de '/render/grid/setup', '/render/grid/cell', '/render/grid/cell_progress',
+        '/render/hud/timer', '/render/hud/stats', '/render/hud/title' y '/render/clear'.
+
+        Raises:
+            SystemExit: Si el puerto UDP se encuentra ocupado por otra instancia o por el motor C++ real.
+        """
         dispatcher = Dispatcher()
         dispatcher.map("/render/grid/setup", self._on_grid_setup)
         dispatcher.map("/render/grid/cell", self._on_grid_cell)
@@ -74,16 +100,19 @@ class MockCppEngine:
         self.server_thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.server_thread.start()
 
-    def stop(self):
+    def stop(self) -> None:
+        """Detiene el servidor receptor OSC y cierra los sockets asociados."""
         if self.server:
             self.server.shutdown()
             self.server.server_close()
 
-    def _mark_rx(self):
+    def _mark_rx(self) -> None:
+        """Actualiza el contador y la marca temporal de paquetes recibidos."""
         self.rx_packet_count += 1
         self.last_rx_time = time.time()
 
-    def _on_grid_setup(self, address: str, *args):
+    def _on_grid_setup(self, address: str, *args) -> None:
+        """Callback OSC para '/render/grid/setup': redimensiona la matriz de alturas simuladas."""
         with self.lock:
             self._mark_rx()
             if len(args) >= 2:
@@ -93,14 +122,16 @@ class MockCppEngine:
                     self.rows = new_rows
                     self.heights = [0.0] * (self.cols * self.rows)
 
-    def _on_grid_cell(self, address: str, *args):
+    def _on_grid_cell(self, address: str, *args) -> None:
+        """Callback OSC para '/render/grid/cell': actualiza el color estático de celda."""
         with self.lock:
             self._mark_rx()
             if len(args) >= 5:
                 idx = int(args[0])
                 self.cell_inner_scale[idx] = 0.0
 
-    def _on_grid_cell_progress(self, address: str, *args):
+    def _on_grid_cell_progress(self, address: str, *args) -> None:
+        """Callback OSC para '/render/grid/cell_progress': actualiza color y escala del anillo de progreso."""
         with self.lock:
             self._mark_rx()
             if len(args) >= 8:
@@ -110,36 +141,43 @@ class MockCppEngine:
                 self.cell_inner_color[idx] = (ir, ig, ib)
                 self.cell_inner_scale[idx] = scale
 
-    def _on_hud_timer(self, address: str, *args):
+    def _on_hud_timer(self, address: str, *args) -> None:
+        """Callback OSC para '/render/hud/timer': actualiza la fracción restante del temporizador."""
         with self.lock:
             self._mark_rx()
             if len(args) >= 1:
                 self.timer_ratio = float(args[0])
 
-    def _on_hud_stats(self, address: str, *args):
+    def _on_hud_stats(self, address: str, *args) -> None:
+        """Callback OSC para '/render/hud/stats': actualiza el número de ronda y puntaje en curso."""
         with self.lock:
             self._mark_rx()
             if len(args) >= 2:
                 self.current_round = int(args[0])
                 self.current_score = int(args[1])
 
-    def _on_hud_title(self, address: str, *args):
+    def _on_hud_title(self, address: str, *args) -> None:
+        """Callback OSC para '/render/hud/title': actualiza el mensaje textual proyectado."""
         with self.lock:
             self._mark_rx()
             self.current_title = str(args[0]) if args else ""
 
-    def _on_clear(self, address: str, *args):
+    def _on_clear(self, address: str, *args) -> None:
+        """Callback OSC para '/render/clear': limpia el estado visual del HUD y las celdas."""
         with self.lock:
             self._mark_rx()
             self.current_title = ""
             self.cell_inner_scale.clear()
 
-    def step_autopilot(self, dt: float):
+    def step_autopilot(self, dt: float) -> None:
         """
         Simula la modificación de alturas en la arena en respuesta a los comandos de proyección:
-          - Fase de nivelación: ajusta las alturas progresivamente hacia 0.0 mm.
-          - Cuadrante objetivo con indicación de elevar (rojo): incrementa la altura (+mm).
-          - Cuadrante objetivo con indicación de excavar (verde): reduce la altura (-mm).
+          - Fase de nivelación ('aplane la arena'): amortigua exponencialmente las alturas hacia 0.0 mm.
+          - Cuadrante objetivo con indicación de elevar (rojo): incrementa la altura a razón de 18 mm/s.
+          - Cuadrante objetivo con indicación de excavar (verde): reduce la altura a razón de 18 mm/s.
+
+        Args:
+            dt (float): Fracción de tiempo transcurrido en segundos.
         """
         with self.lock:
             title_lower = self.current_title.lower()
@@ -172,7 +210,10 @@ class MockCppEngine:
                     elif ig > 160 and ir < 100:
                         self.heights[i] -= rate_mm_s * dt
 
-    def send_grid_frame(self):
+    def send_grid_frame(self) -> None:
+        """
+        Transmite una trama OSC con las elevaciones discretas actuales hacia el puerto TX.
+        """
         with self.lock:
             payload = [float(round(h, 2)) for h in self.heights]
         self.tx_client.send_message("/sandbox/grid", payload)
@@ -183,6 +224,17 @@ def encode_cpp_osc_grid(heights: list[float]) -> bytes:
     """
     Replica byte por byte la función C++ CRemoteGameController::sendGridElevationsOSC()
     de Magic-Sand-Unlimited (alineación a 4 bytes y float32 Big-Endian).
+
+    Estructura del paquete binario OSC:
+      - Dirección OSC: '/sandbox/grid\\0' alineada a 4 bytes.
+      - Cadena de tipo de argumentos: ',ffff...\\0' alineada a 4 bytes.
+      - Valores IEEE 754 float32 empaquetados en orden Big-Endian ('>f').
+
+    Args:
+        heights (list[float]): Lista de valores de elevación en milímetros.
+
+    Returns:
+        bytes: Secuencia de bytes que conforma el datagrama UDP OSC conforme a la especificación 1.0.
     """
     import struct
 
@@ -202,11 +254,16 @@ def encode_cpp_osc_grid(heights: list[float]) -> bytes:
 
 def run_self_test() -> int:
     """
-    Ejecuta una prueba de integración de red verificando:
-      1. Paquete binario emitido hacia el adaptador de entrada -> OSCSandInputAdapter
-      2. Comandos de proyección emitidos -> Servidor receptor del simulador (:17001)
-      3. Redimensionamiento dinámico de cuadrícula (2x2 -> 4x2) vía '/render/grid/setup'
-    (Utiliza los puertos 17000 y 17001 para evitar colisiones con instancias en ejecución).
+    Ejecuta una prueba automática de integración de red bidireccional (loopback).
+
+    Verifica de forma aislada y sin necesidad de entorno gráfico:
+      1. Recepción y decodificación de paquetes binarios tipo C++ en 'OSCSandInputAdapter'.
+      2. Emisión y recepción de comandos visuales de proyección ('OSCProjectionOutputAdapter')
+         hacia el receptor OSC del simulador.
+      3. Conmutación dinámica del tamaño de cuadrícula (2x2 -> 4x2 = 8 celdas) mediante '/render/grid/setup'.
+
+    Returns:
+        int: 0 si todas las verificaciones superaron los criterios de tolerancia; 1 en caso de fallo.
     """
     import os
     import socket
@@ -288,7 +345,13 @@ def run_self_test() -> int:
         engine.stop()
 
 
-def main():
+def main() -> None:
+    """
+    Función de arranque de la consola del simulador OSC de motor C++.
+
+    Gestiona argumentos de línea de comandos (--autopilot, --self-test, --tx-port, --rx-port)
+    y ejecuta el bucle de transmisión de alturas a 30 Hz con registro periódico de estado en consola.
+    """
     parser = argparse.ArgumentParser(description="Simulador del motor Magic Sand C++ (protocolo OSC/UDP)")
     parser.add_argument("--host", type=str, default="127.0.0.1", help="Dirección IP de escucha y destino (por defecto: 127.0.0.1)")
     parser.add_argument("--tx-port", type=int, default=7000, help="Puerto de destino para el envío de alturas (por defecto: 7000)")

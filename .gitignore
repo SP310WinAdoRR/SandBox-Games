@@ -5,4 +5,7 @@ __pycache__/
 records/*.csv
 records/*.json
 !records/.gitkeep
+**/records/*.csv
+**/records/*.json
+!**/records/.gitkeep
 .DS_Store

@@ -1,3 +1,10 @@
+"""
+Gestor de Configuración y Perfiles Clínicos ('games.quadrant_game.config_manager').
+
+Administra la persistencia, carga, traducción y validación de perfiles terapéuticos
+almacenados en formato '.env' dentro del directorio 'configs/'.
+"""
+from __future__ import annotations
 import os
 from dataclasses import dataclass, fields
 
@@ -5,24 +12,28 @@ from dataclasses import dataclass, fields
 @dataclass
 class GameConfig:
     """
-    Almacena los parámetros de configuración del juego terapéutico,
-    incluyendo categorías predefinidas y variables numéricas avanzadas.
-    """
-    # Categorías de configuración simplificada ("BAJA", "MEDIA", "ALTA", etc.)
-    FORCE_CATEGORY: str = "MEDIA"       # BAJA | MEDIA | ALTA
-    TIME_CATEGORY: str = "MEDIA"        # BAJA | MEDIA | ALTA
-    GRID_CATEGORY: str = "MEDIA"        # BAJA | MEDIA | ALTA
-    ACTION_CATEGORY: str = "AMBOS"      # PONER | SACAR | AMBOS
-    TOLERANCE_CATEGORY: str = "MEDIA"   # BAJA | MEDIA | ALTA
-    BIMANUAL_CATEGORY: str = "MIXTO"    # UNIMANUAL | MIXTO | BIMANUAL
+    Estructura de datos con los parámetros de configuración de la sesión terapéutica.
 
-    # Variables numéricas específicas (Modo Avanzado)
+    Soporta dos modalidades de ajuste:
+      1. Modo Fácil: Categorización cualitativa ('BAJA', 'MEDIA', 'ALTA').
+      2. Modo Avanzado: Ajuste de magnitudes físicas (alturas en mm, tiempos en segundos).
+    """
+    # Categorías cualitativas simplificadas (Modo Fácil)
+    FORCE_CATEGORY: str = "MEDIA"       # Exigencia muscular de elevación/excavación: BAJA | MEDIA | ALTA
+    TIME_CATEGORY: str = "MEDIA"        # Presión temporal por ronda: BAJA | MEDIA | ALTA
+    GRID_CATEGORY: str = "MEDIA"        # Complejidad espacial de la cuadrícula: BAJA | MEDIA | ALTA
+    ACTION_CATEGORY: str = "AMBOS"      # Gesto biomecánico: PONER | SACAR | AMBOS
+    TOLERANCE_CATEGORY: str = "MEDIA"   # Exigencia de estabilidad y nivelación: BAJA | MEDIA | ALTA
+    BIMANUAL_CATEGORY: str = "MIXTO"    # Coordinación motriz: UNIMANUAL | MIXTO | BIMANUAL
+
+    # Magnitudes numéricas cuantitativas (Modo Avanzado)
     INITIAL_COLS: int = 2
     INITIAL_ROWS: int = 2
     MAX_GRID_STAGE: int = 3
     MAX_SIMULTANEOUS_TARGETS: int = 2
     HOLD_TIME_SEC: float = 0.5
     BASE_TIME_LIMIT_SEC: float = 15.0
+    SPECIAL_TIME_LIMIT_SEC: float = 30.0
     MIN_TIME_LIMIT_SEC: float = 7.0
     TIME_DECAY_PER_ROUND: float = 0.45
     WIN_PAUSE_SEC: float = 1.2
@@ -37,9 +48,11 @@ class GameConfig:
     OSC_TX_PORT: int = 7001
 
 
-# Definición de metadatos de los campos numéricos para la UI del Modo Avanzado
+# Metadatos para el renderizado interactivo de controles numéricos en Modo Avanzado
+# Formato: (nombre_atributo, etiqueta_ui, tipo, paso_incremento, valor_min, valor_max)
 ADVANCED_FIELDS_META = [
     ("BASE_TIME_LIMIT_SEC", "Tiempo Base por Ronda (s)", float, 1.0, 3.0, 120.0),
+    ("SPECIAL_TIME_LIMIT_SEC", "Tiempo Figuras Especiales (s)", float, 2.0, 5.0, 180.0),
     ("MIN_TIME_LIMIT_SEC", "Tiempo Mínimo por Ronda (s)", float, 0.5, 2.0, 60.0),
     ("TIME_DECAY_PER_ROUND", "Reducción Tiempo / Nivel (s)", float, 0.1, 0.0, 5.0),
     ("HOLD_TIME_SEC", "Tiempo Estabilidad Meta (s)", float, 0.1, 0.0, 5.0),
@@ -57,7 +70,8 @@ ADVANCED_FIELDS_META = [
     ("OSC_TX_PORT", "Puerto UDP Envío Proyección", int, 1, 1024, 65535),
 ]
 
-# Definición de las categorías del Modo Fácil
+# Metadatos para el selector de botones cualitativos en Modo Fácil
+# Formato: (clave_categoria, etiqueta_ui, opciones_[(codigo, descripcion)])
 EASY_CATEGORIES_META = [
     (
         "FORCE_CATEGORY",
@@ -66,8 +80,8 @@ EASY_CATEGORIES_META = [
     ),
     (
         "TIME_CATEGORY",
-        "Presión de Tiempo",
-        [("BAJA", "Baja (22s)"), ("MEDIA", "Media (15s)"), ("ALTA", "Alta (10s)")],
+        "Presión de Tiempo (Base / Esp.)",
+        [("BAJA", "Baja (22s / 40s)"), ("MEDIA", "Media (15s / 30s)"), ("ALTA", "Alta (10s / 20s)")],
     ),
     (
         "BIMANUAL_CATEGORY",
@@ -94,10 +108,16 @@ EASY_CATEGORIES_META = [
 
 class ConfigManager:
     """
-    Gestiona la lectura, escritura y sincronización de archivos .env
-    dentro de la carpeta 'configs/'.
+    Gestor de lectura, serialización y validación de archivos de perfil terapéutico '.env'.
     """
+
     def __init__(self, configs_dir: str | None = None):
+        """
+        Inicializa el gestor de configuración y carga el perfil por defecto.
+
+        Args:
+            configs_dir (str | None): Directorio donde se ubican los perfiles .env.
+        """
         base_game_dir = os.path.dirname(os.path.abspath(__file__))
         self.configs_dir = configs_dir or os.path.join(base_game_dir, "configs")
         os.makedirs(self.configs_dir, exist_ok=True)
@@ -105,7 +125,6 @@ class ConfigManager:
         self.active_file = self.default_file
         self.config = GameConfig()
 
-        # Garantizar que default.env exista siempre
         default_path = os.path.join(self.configs_dir, self.default_file)
         if not os.path.exists(default_path):
             self.save_env(self.default_file)
@@ -113,6 +132,12 @@ class ConfigManager:
             self.load_env(self.default_file)
 
     def list_env_files(self) -> list[str]:
+        """
+        Lista los nombres de los archivos .env disponibles en el directorio de configuraciones.
+
+        Returns:
+            list[str]: Nombres de archivo ordenados, priorizando 'default.env' en primer lugar.
+        """
         files = [f for f in os.listdir(self.configs_dir) if f.endswith(".env")]
         files.sort(key=lambda x: (0 if x == "default.env" else 1, x.lower()))
         if not files:
@@ -120,6 +145,15 @@ class ConfigManager:
         return files
 
     def load_env(self, filename: str) -> bool:
+        """
+        Lee y parsea un archivo de configuración .env, asignando los valores a la instancia activa.
+
+        Args:
+            filename (str): Nombre del archivo a cargar (con o sin extensión .env).
+
+        Returns:
+            bool: True si el archivo fue cargado exitosamente; False si no existe.
+        """
         if not filename.endswith(".env"):
             filename += ".env"
         path = os.path.join(self.configs_dir, filename)
@@ -153,7 +187,16 @@ class ConfigManager:
         self.active_file = filename
         return True
 
-    def save_env(self, filename: str = None) -> str:
+    def save_env(self, filename: str | None = None) -> str:
+        """
+        Persiste los parámetros de configuración actuales en un archivo .env formateado.
+
+        Args:
+            filename (str | None): Nombre del archivo destino. Si es None, sobreescribe el activo.
+
+        Returns:
+            str: Nombre final del archivo guardado.
+        """
         target = filename or self.active_file
         if not target.endswith(".env"):
             target += ".env"
@@ -179,6 +222,7 @@ class ConfigManager:
             f"MAX_SIMULTANEOUS_TARGETS={self.config.MAX_SIMULTANEOUS_TARGETS}",
             f"HOLD_TIME_SEC={self.config.HOLD_TIME_SEC:.2f}",
             f"BASE_TIME_LIMIT_SEC={self.config.BASE_TIME_LIMIT_SEC:.2f}",
+            f"SPECIAL_TIME_LIMIT_SEC={self.config.SPECIAL_TIME_LIMIT_SEC:.2f}",
             f"MIN_TIME_LIMIT_SEC={self.config.MIN_TIME_LIMIT_SEC:.2f}",
             f"TIME_DECAY_PER_ROUND={self.config.TIME_DECAY_PER_ROUND:.2f}",
             f"WIN_PAUSE_SEC={self.config.WIN_PAUSE_SEC:.2f}",
@@ -199,8 +243,10 @@ class ConfigManager:
         self.active_file = target
         return target
 
-    def reset_to_default(self):
-        """Restablece la configuración actual a los valores predeterminados de default.env."""
+    def reset_to_default(self) -> None:
+        """
+        Restaura todos los parámetros a los valores predeterminados cargando 'default.env'.
+        """
         default_path = os.path.join(self.configs_dir, self.default_file)
         if os.path.exists(default_path):
             self.load_env(self.default_file)
@@ -208,10 +254,14 @@ class ConfigManager:
             self.config = GameConfig()
             self.save_env(self.default_file)
 
-    def apply_easy_category(self, category_key: str, value: str):
+    def apply_easy_category(self, category_key: str, value: str) -> None:
         """
-        Traduce la selección de una categoría del Modo Fácil (BAJA, MEDIA, ALTA)
-        en los valores numéricos específicos correspondientes.
+        Traduce la selección de una categoría cualitativa ('BAJA', 'MEDIA', 'ALTA')
+        en las magnitudes físicas y numéricas correspondientes.
+
+        Args:
+            category_key (str): Nombre de la categoría (ej. 'FORCE_CATEGORY', 'TIME_CATEGORY').
+            value (str): Opción seleccionada (ej. 'BAJA', 'MEDIA', 'ALTA').
         """
         setattr(self.config, category_key, value)
 
@@ -232,14 +282,17 @@ class ConfigManager:
         elif category_key == "TIME_CATEGORY":
             if value == "BAJA":
                 self.config.BASE_TIME_LIMIT_SEC = 22.0
+                self.config.SPECIAL_TIME_LIMIT_SEC = 40.0
                 self.config.MIN_TIME_LIMIT_SEC = 10.0
                 self.config.TIME_DECAY_PER_ROUND = 0.30
             elif value == "MEDIA":
                 self.config.BASE_TIME_LIMIT_SEC = 15.0
+                self.config.SPECIAL_TIME_LIMIT_SEC = 30.0
                 self.config.MIN_TIME_LIMIT_SEC = 7.0
                 self.config.TIME_DECAY_PER_ROUND = 0.45
             elif value == "ALTA":
                 self.config.BASE_TIME_LIMIT_SEC = 10.0
+                self.config.SPECIAL_TIME_LIMIT_SEC = 20.0
                 self.config.MIN_TIME_LIMIT_SEC = 5.0
                 self.config.TIME_DECAY_PER_ROUND = 0.65
 
@@ -277,7 +330,16 @@ class ConfigManager:
                 self.config.HOLD_TIME_SEC = 1.0
 
     def set_numeric_field(self, field_name: str, raw_val: str) -> bool:
-        """Actualiza un campo numérico específico validando sus límites."""
+        """
+        Parsea y actualiza un campo numérico avanzado validando sus límites admisibles.
+
+        Args:
+            field_name (str): Nombre del atributo numérico en 'GameConfig'.
+            raw_val (str): Cadena de texto con el valor numérico ingresado.
+
+        Returns:
+            bool: True si el valor fue validado y asignado; False ante errores de parseo.
+        """
         for fname, _, ftype, _, fmin, fmax in ADVANCED_FIELDS_META:
             if fname == field_name:
                 try:
@@ -291,8 +353,14 @@ class ConfigManager:
                     return False
         return False
 
-    def step_numeric_field(self, field_name: str, direction: int):
-        """Incrementa o decrementa un campo numérico usando su paso predefinido."""
+    def step_numeric_field(self, field_name: str, direction: int) -> None:
+        """
+        Incrementa o decrementa un parámetro numérico según su paso predeterminado.
+
+        Args:
+            field_name (str): Nombre del atributo en 'GameConfig'.
+            direction (int): +1 para incrementar, -1 para decrementar.
+        """
         for fname, _, ftype, step, fmin, fmax in ADVANCED_FIELDS_META:
             if fname == field_name:
                 curr = getattr(self.config, fname)
