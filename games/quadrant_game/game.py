@@ -30,8 +30,17 @@ _FONT_CACHE: dict[tuple[str, int, bool], pygame.font.Font] = {}
 
 def get_cached_font(family: str, size: int, bold: bool = False) -> pygame.font.Font:
     """Retorna una instancia cacheada de 'pygame.font.Font' evitando recargar FreeType cada frame."""
+    if not pygame.font.get_init():
+        pygame.font.init()
+        _FONT_CACHE.clear()
     key = (family, max(8, int(size)), bool(bold))
     cached = _FONT_CACHE.get(key)
+    if cached is not None:
+        try:
+            cached.get_height()
+        except pygame.error:
+            _FONT_CACHE.clear()
+            cached = None
     if cached is None:
         if len(_FONT_CACHE) > 64:
             _FONT_CACHE.clear()
@@ -172,8 +181,71 @@ class QuadrantTherapyGame(ISandboxGame):
         cfg = self.config_mgr.config
         return (cfg.OSC_HOST, cfg.OSC_RX_PORT, cfg.OSC_TX_PORT)
 
+    @property
+    def is_match_started(self) -> bool:
+        """Indica si ya existe una partida activa o finalizada fuera de la pantalla inicial."""
+        return self.round_number > 0 or self.state != self.STATE_WELCOME
+
+    def set_patient_id(self, patient_id: str) -> None:
+        """Actualiza el identificador clínico del paciente en la sesión activa."""
+        clean_id = (patient_id or "").strip() or "PACIENTE_01"
+        self.metrics.patient_id = clean_id
+        self.metrics.session.patient_id = clean_id
+
+    def set_session_seed(
+        self,
+        new_seed: GenerativeSeed | str | int | None,
+        restart_match: bool | None = None,
+    ) -> GenerativeSeed:
+        """
+        Cambia la semilla generativa de la sesión y reinicia el estado de la partida.
+
+        Si había rondas registradas en la partida previa, las exporta antes de reiniciar.
+        """
+        was_started = self.is_match_started
+        if self.metrics.session.rounds:
+            self.metrics.export_session()
+
+        seed_obj = new_seed if isinstance(new_seed, GenerativeSeed) else GenerativeSeed(new_seed)
+        self.generative_seed = seed_obj
+        self.session_seed = seed_obj.numeric_seed
+        self.rng = seed_obj.get_rng()
+        self.metrics = TherapyMetricsManager(patient_id=self.metrics.patient_id, seed=seed_obj.seed_str)
+        self.provider.reset()
+
+        should_restart = was_started if restart_match is None else bool(restart_match)
+        if should_restart:
+            self.start_new_game()
+            self.show_toast(f"Partida reiniciada con semilla: {seed_obj.seed_str}")
+        else:
+            self.round_number = 0
+            self.score = 0
+            self.hold_elapsed = 0.0
+            self.active_targets.clear()
+            self.state = self.STATE_WELCOME
+            self.show_toast(f"Semilla configurada: {seed_obj.seed_str}")
+        return seed_obj
+
+    def reset_to_welcome(self) -> None:
+        """Finaliza la partida en curso (exportando métricas si existen) y vuelve al estado inicial."""
+        if self.metrics.session.rounds:
+            self.metrics.export_session()
+        self.metrics = TherapyMetricsManager(
+            patient_id=self.metrics.patient_id,
+            seed=self.generative_seed.seed_str if self.generative_seed else "",
+        )
+        self.round_number = 0
+        self.score = 0
+        self.hold_elapsed = 0.0
+        self.active_targets.clear()
+        self.state = self.STATE_WELCOME
+        self.provider.reset()
+
     def can_exit_on_escape(self) -> bool:
         """Determina si la tecla ESC puede cerrar la aplicación o si hay un modal de edición activo."""
+        ui_shell = getattr(self, "_ui_shell", None)
+        if ui_shell is not None and ui_shell.blocks_escape():
+            return False
         return not self.saving_new_env and self.editing_field is None
 
     def shutdown(self) -> None:
@@ -264,6 +336,9 @@ class QuadrantTherapyGame(ISandboxGame):
         self.cols = cfg.INITIAL_COLS
         self.rows = cfg.INITIAL_ROWS
         self.provider.set_grid_size(self.cols, self.rows)
+        shell = self.ui_shell
+        if shell.active_view == shell.VIEW_MENU and not shell.telemetry_popup_open:
+            shell.active_view = shell.VIEW_TELEMETRY
         self.next_round()
 
     def next_round(self) -> None:
@@ -492,6 +567,16 @@ class QuadrantTherapyGame(ISandboxGame):
             self.editing_field = None
             self.editing_buffer = ""
 
+    @property
+    def ui_shell(self):
+        """Instancia unificada del Menú de Inicio, Telemetría Clínica y Ajustes."""
+        shell = getattr(self, "_ui_shell", None)
+        if shell is None:
+            from core.ui import SandboxAppShell
+            shell = SandboxAppShell(self, get_cached_font)
+            self._ui_shell = shell
+        return shell
+
     def handle_key_event(self, event: pygame.event.Event) -> None:
         """Procesa atajos de teclado y eventos textuales inyectados por el runner."""
         self.handle_input(event)
@@ -499,6 +584,7 @@ class QuadrantTherapyGame(ISandboxGame):
     def handle_input(self, event: pygame.event.Event) -> None:
         """
         Maneja la entrada por teclado distinguiendo entre:
+          0. Modales y campos interactivos del Menú Principal / Ajustes / Semilla.
           1. Escritura del nombre de un nuevo perfil .env.
           2. Edición textual de un parámetro numérico en Modo Avanzado.
           3. Atajos globales de control (Espacio, R para aplanar, G para exportar).
@@ -506,6 +592,9 @@ class QuadrantTherapyGame(ISandboxGame):
         Args:
             event (pygame.event.Event): Evento de teclado de Pygame.
         """
+        if self.ui_shell.handle_key_event(event):
+            return
+
         if event.type == pygame.KEYDOWN:
             # 1. Modo de guardado de nuevo archivo de configuración .env
             if self.saving_new_env:
@@ -554,87 +643,20 @@ class QuadrantTherapyGame(ISandboxGame):
                     self.show_toast("Reporte CSV/JSON exportado en records/")
 
     def handle_inspector_click(self, mx: int, my: int) -> bool:
-        """
-        Procesa eventos de clic del ratón sobre los botones interactivos de la consola de supervisión.
+        """Procesa eventos de clic del ratón sobre la ventana principal unificada."""
+        handled = self.ui_shell.handle_click(mx, my, is_popup=False)
+        self.inspector_tab = (
+            self.TAB_MONITOR if self.ui_shell.active_view == self.ui_shell.VIEW_TELEMETRY else self.TAB_CONFIG
+        )
+        return handled
 
-        Args:
-            mx (int): Coordenada horizontal del cursor.
-            my (int): Coordenada vertical del cursor.
+    def handle_telemetry_popup_click(self, mx: int, my: int) -> bool:
+        """Procesa eventos de clic del ratón sobre la ventana Pop-up de Telemetría Clínica."""
+        return self.ui_shell.handle_click(mx, my, is_popup=True)
 
-        Returns:
-            bool: True si el clic interactuó con un control o botón de la interfaz.
-        """
-        for rect, action, payload in self.ui_hitboxes:
-            if rect.collidepoint(mx, my):
-                if self.editing_field and action != "EDIT_FIELD":
-                    self._commit_active_edit()
-
-                if action == "SWITCH_TAB":
-                    self.inspector_tab = str(payload)
-                    self.saving_new_env = False
-                    return True
-
-                elif action == "SWITCH_CFG_MODE":
-                    self.config_mode = str(payload)
-                    self.saving_new_env = False
-                    return True
-
-                elif action == "CYCLE_ENV":
-                    files = self.config_mgr.list_env_files()
-                    if files:
-                        curr_idx = files.index(self.config_mgr.active_file) if self.config_mgr.active_file in files else 0
-                        next_idx = (curr_idx + int(payload)) % len(files)
-                        target_env = files[next_idx]
-                        self.config_mgr.load_env(target_env)
-                        self.apply_live_config()
-                        self.show_toast(f"Cargado: configs/{target_env}")
-                    return True
-
-                elif action == "SET_CATEGORY":
-                    cat_key, cat_val = payload
-                    self.config_mgr.apply_easy_category(cat_key, cat_val)
-                    self.apply_live_config()
-                    self.show_toast(f"{cat_key} -> {cat_val}")
-                    return True
-
-                elif action == "STEP_FIELD":
-                    fname, step_dir = payload
-                    self.config_mgr.step_numeric_field(fname, int(step_dir))
-                    self.apply_live_config()
-                    return True
-
-                elif action == "EDIT_FIELD":
-                    fname = str(payload)
-                    self.editing_field = fname
-                    val = getattr(self.config_mgr.config, fname)
-                    self.editing_buffer = str(val)
-                    return True
-
-                elif action == "SAVE_CURRENT_ENV":
-                    saved = self.config_mgr.save_env(self.config_mgr.active_file)
-                    self.show_toast(f"Configuración guardada en configs/{saved}")
-                    return True
-
-                elif action == "OPEN_SAVE_NEW":
-                    self.saving_new_env = not self.saving_new_env
-                    return True
-
-                elif action == "CONFIRM_SAVE_NEW":
-                    fname = self.new_env_buffer.strip() or "personalizado"
-                    saved = self.config_mgr.save_env(fname)
-                    self.saving_new_env = False
-                    self.show_toast(f"Nuevo archivo creado: configs/{saved}")
-                    return True
-
-                elif action == "RESET_DEFAULT_ENV":
-                    self.config_mgr.reset_to_default()
-                    self.apply_live_config()
-                    self.show_toast("Restablecido a configs/default.env")
-                    return True
-
-        if self.editing_field:
-            self._commit_active_edit()
-        return False
+    def render_telemetry_popup(self, surface: pygame.Surface, is_emulator: bool = False) -> None:
+        """Renderiza el Panel de Telemetría Clínica dentro de su ventana Pop-up independiente."""
+        self.ui_shell.render_telemetry_popup(surface, is_emulator=is_emulator)
 
     def render_projection(self, surface: pygame.Surface) -> None:
         """Renderiza la vista de proyección requerida por el contrato 'ISandboxGame'."""
@@ -734,28 +756,41 @@ class QuadrantTherapyGame(ISandboxGame):
 
     def render_inspector(self, surface: pygame.Surface, is_emulator: bool = True) -> None:
         """
-        Renderiza la consola clínica de supervisión para el terapeuta:
-          - Selector superior de pestañas (Monitoreo vs. Configuración .env).
-          - En 'MONITOR': Telemetría topográfica, métricas biomédicas e historial de rondas.
-          - En 'CONFIG': Selectores de dificultad (Modo Fácil) o controles numéricos (Modo Avanzado).
-          - Notificaciones flotantes y barra inferior de ayuda de controles.
-
-        Args:
-            surface (pygame.Surface): Superficie sobre la cual renderizar la consola.
-            is_emulator (bool): Bandera indicando ejecución en entorno de emulación.
+        Renderiza la interfaz unificada del operador (Menú de Inicio Real, Panel de Telemetría
+        Clínica y Ajustes con Semilla Generativa y modal de confirmación).
         """
         w, h = surface.get_size()
+        shell = self.ui_shell
+        self.inspector_tab = (
+            self.TAB_MONITOR if shell.active_view == shell.VIEW_TELEMETRY else self.TAB_CONFIG
+        )
+
         insp_state_sig = (
             w,
             h,
             is_emulator,
-            self.inspector_tab,
+            shell.active_view,
+            shell.settings_subtab,
+            shell.telemetry_popup_open,
+            shell.local_proj_window_open,
+            shell.input_mode_name,
+            shell.tcp_connected,
+            shell.pending_seed_modal,
+            shell.editing_seed,
+            shell.seed_buffer,
+            shell.editing_patient,
+            shell.patient_buffer,
             self.state,
             self.round_number,
+            self.score,
+            getattr(self, "session_mode", "PROGRESSIVE"),
             getattr(self, "render_mode", "GRID"),
             getattr(self, "active_layer_archetype", None),
+            getattr(self, "is_custom_seed", False),
             self.editing_field,
             self.editing_buffer,
+            self.saving_new_env,
+            self.new_env_buffer,
             self.config_mgr.active_file,
             self.status_toast_msg if time.time() < self.status_toast_until else "",
         )
@@ -765,6 +800,7 @@ class QuadrantTherapyGame(ISandboxGame):
         if (
             cached_insp is not None
             and getattr(self, "_cached_insp_sig", None) == insp_state_sig
+            and not shell.editing_seed
             and (frame_tick % 3 != 0)
         ):
             surface.blit(cached_insp, (0, 0))
@@ -775,60 +811,8 @@ class QuadrantTherapyGame(ISandboxGame):
             self._cached_insp_surface = cached_insp
         self._cached_insp_sig = insp_state_sig
 
-        self.ui_hitboxes.clear()
-        target = cached_insp
-        target.fill((16, 20, 28))
-
-        font_title = get_cached_font("Arial", 15, bold=True)
-        font_sec = get_cached_font("Arial", 13, bold=True)
-        font_body = get_cached_font("Arial", 12)
-        font_mono = get_cached_font("DejaVu Sans Mono", 11, bold=True)
-
-        pad = 14
-        y_cursor = 10
-
-        # Barra superior de pestañas (1. Monitoreo y Telemetría | 2. Configuración .env)
-        tab_w = (w - pad * 2 - 8) // 2
-        tab1_rect = pygame.Rect(pad, y_cursor, tab_w, 36)
-        tab2_rect = pygame.Rect(pad + tab_w + 8, y_cursor, tab_w, 36)
-
-        is_mon = (self.inspector_tab == self.TAB_MONITOR)
-        pygame.draw.rect(target, (0, 145, 185) if is_mon else (28, 36, 50), tab1_rect, border_radius=8)
-        pygame.draw.rect(target, (100, 220, 255) if is_mon else (60, 75, 100), tab1_rect, 2 if is_mon else 1, border_radius=8)
-        t1_s = font_title.render("1. MONITOREO Y TELEMETRÍA", True, (255, 255, 255) if is_mon else (165, 185, 210))
-        target.blit(t1_s, (tab1_rect.centerx - t1_s.get_width() // 2, tab1_rect.centery - t1_s.get_height() // 2))
-        self.ui_hitboxes.append((tab1_rect, "SWITCH_TAB", self.TAB_MONITOR))
-
-        is_cfg = (self.inspector_tab == self.TAB_CONFIG)
-        pygame.draw.rect(target, (0, 145, 185) if is_cfg else (28, 36, 50), tab2_rect, border_radius=8)
-        pygame.draw.rect(target, (100, 220, 255) if is_cfg else (60, 75, 100), tab2_rect, 2 if is_cfg else 1, border_radius=8)
-        t2_s = font_title.render(f"2. CONFIGURACIÓN ({self.config_mgr.active_file})", True, (255, 255, 255) if is_cfg else (165, 185, 210))
-        target.blit(t2_s, (tab2_rect.centerx - t2_s.get_width() // 2, tab2_rect.centery - t2_s.get_height() // 2))
-        self.ui_hitboxes.append((tab2_rect, "SWITCH_TAB", self.TAB_CONFIG))
-
-        y_cursor += 46
-
-        if self.inspector_tab == self.TAB_MONITOR:
-            self._render_monitor_tab(target, w, h, pad, y_cursor, is_emulator, font_sec, font_body, font_mono)
-        else:
-            self.telemetry_map_rect = None
-            self._render_config_tab(target, w, h, pad, y_cursor, font_sec, font_body, font_mono)
-
-        # Despliegue de notificación flotante (toast) si existe un mensaje activo
-        if time.time() < self.status_toast_until and self.status_toast_msg:
-            toast_s = font_sec.render(self.status_toast_msg, True, (255, 255, 255))
-            tw = toast_s.get_width() + 28
-            t_rect = pygame.Rect((w - tw) // 2, h - 58, tw, 28)
-            pygame.draw.rect(target, (0, 155, 95), t_rect, border_radius=6)
-            pygame.draw.rect(target, (180, 255, 210), t_rect, 1, border_radius=6)
-            target.blit(toast_s, (t_rect.centerx - toast_s.get_width() // 2, t_rect.centery - toast_s.get_height() // 2))
-
-        # Barra inferior informativa con los atajos de teclado del sistema
-        ctrl_txt = "[ESP]: Iniciar/Saltar | [R]: Aplanar | [F]: Figura | [C]: Camino | [N]: Cuadrantes | [Rueda]: Pincel"
-        ctrl_s = font_body.render(ctrl_txt, True, (145, 165, 190))
-        target.blit(ctrl_s, (w // 2 - ctrl_s.get_width() // 2, h - 22))
-
-        surface.blit(target, (0, 0))
+        shell.render_main(cached_insp, is_emulator=is_emulator)
+        surface.blit(cached_insp, (0, 0))
 
     def _render_telemetry_section1(
         self,

@@ -35,7 +35,8 @@ def create_game(
       - Modo 2: Capas Rasterizadas ('LayeredRendererMixin')
     """
     game_dir = os.path.dirname(os.path.abspath(__file__))
-    config_mgr = ConfigManager(configs_dir=os.path.join(game_dir, "configs"))
+    configs_dir = os.environ.get("SANDBOX_GAMES_CONFIGS_DIR") or os.path.join(game_dir, "configs")
+    config_mgr = ConfigManager(configs_dir=configs_dir)
     config_mgr.load_env(env_file)
     cfg = config_mgr.config
 

@@ -2,16 +2,12 @@
 """
 Punto de Entrada Principal (Composition Root) del sistema SandBox Games.
 
-Responsabilidades:
-  1. Parsear los argumentos de línea de comandos (modo de juego, paciente, semilla, protocolo TCP/OSC y geometría).
-  2. Instanciar los adaptadores de transmisión y recepción de red ('core.network'):
-     - Por defecto ('--protocol tcp'): 'SandboxTCPBridge' bidireccional sobre puerto 7000 TCP
-       (matriz continua de alturas 160x120 de entrada + imagen RGBA proyectada comprimida con zlib de salida).
-     - Fallback legacy ('--protocol osc'): 'OSCSandInputAdapter' + 'OSCProjectionOutputAdapter' UDP.
-  3. Cargar dinámicamente el plugin del juego mediante 'load_game_plugin', inyectando los puertos,
-     la configuración de entorno y la semilla generativa procedural ('GenerativeSeed').
-  4. Iniciar el bucle de ejecución desacoplado mediante 'PygameApplicationRunner' ('core.runtime').
-  5. Garantizar el cierre ordenado de sockets y recursos de red al finalizar la ejecución.
+Características:
+  - Arranca directamente en el Menú de Inicio Real sin popups bloqueantes previos.
+  - Ejecuta por defecto una semilla aleatoria silenciosa en segundo plano (personalizable
+    en Ajustes con confirmación de reinicio si ya hay una partida iniciada).
+  - Abre por defecto la vista de proyección del juego en el segundo monitor (Monitor 1)
+    además de sincronizar con el puente TCP HAL ':7000' cuando está activo.
 """
 from __future__ import annotations
 import argparse
@@ -24,96 +20,121 @@ if ROOT_DIR not in sys.path:
 
 from core.network import OSCSandInputAdapter, OSCProjectionOutputAdapter, SandboxTCPBridge
 from core.runtime.pygame_runner import (
+    EmulatorSandInputAdapter,
     PygameApplicationRunner,
     list_available_games,
     load_game_plugin,
-    prompt_seed_dialog,
 )
 
 
 def main() -> None:
-    """
-    Función de arranque principal que inicializa subsistemas y gestiona el ciclo de vida del juego.
-    """
     games_root = os.path.join(ROOT_DIR, "games")
     available = list_available_games(games_root)
 
-    parser = argparse.ArgumentParser(description="SandBox Games — Lanzador modular con puente TCP de Caja Negra")
+    parser = argparse.ArgumentParser(description="SandBox Games — Plataforma de Rehabilitación Psicomotriz AR")
     parser.add_argument(
         "--game",
         type=str,
         default="quadrant_game",
         choices=available if available else ["quadrant_game"],
-        help="Nombre del paquete de juego dentro de la carpeta games/",
+        help="Nombre del paquete de juego dentro de games/",
     )
-    parser.add_argument("--patient", type=str, default="PACIENTE_01", help="Identificador del paciente para el registro clínico")
-    parser.add_argument("--env", type=str, default="default.env", help="Archivo .env inicial del juego")
-    parser.add_argument("--seed", type=str, default=None, help="Semilla generativa procedural para niveles reproducibles (ej. 777, 'TERAPIA_A')")
-    parser.add_argument("--special", type=str, default=None, choices=["BOSS_SHAPE", "WINDING_PATH"], help="Iniciar directamente en un nivel especial por capas")
+    parser.add_argument("--patient", type=str, default="PACIENTE_01", help="Identificador clínico inicial del paciente")
+    parser.add_argument("--env", type=str, default="default.env", help="Archivo .env inicial de configuración")
+    parser.add_argument("--seed", type=str, default=None, help="Semilla personalizada opcional (por defecto aleatoria silenciosa)")
+    parser.add_argument("--special", type=str, default=None, choices=["BOSS_SHAPE", "WINDING_PATH"], help="Iniciar directamente en ronda especial")
     parser.add_argument(
         "--protocol",
         type=str,
         default="tcp",
-        choices=["tcp", "osc"],
-        help="Protocolo de comunicación con el motor C++ (por defecto: 'tcp' de caja negra)",
+        choices=["tcp", "osc", "emulator"],
+        help="Modo de comunicación inicial: 'tcp' (por defecto), 'emulator' (ratón) u 'osc'",
     )
+    parser.add_argument("--emulator", action="store_true", help="Iniciar inicialmente en modo Emulador de Ratón")
     parser.add_argument("--host", type=str, default="127.0.0.1", help="Dirección IP del motor Magic Sand (C++)")
     parser.add_argument("--port", type=int, default=7000, help="Puerto TCP del servidor HAL en C++ (por defecto: 7000)")
-    parser.add_argument("--rx-port", type=int, default=7000, help="Puerto UDP RX (solo en modo legacy --protocol osc)")
-    parser.add_argument("--tx-port", type=int, default=7001, help="Puerto UDP TX (solo en modo legacy --protocol osc)")
-    parser.add_argument("--proj-width", type=int, default=800, help="Ancho del framebuffer proyectado hacia C++ (por defecto: 800)")
-    parser.add_argument("--proj-height", type=int, default=600, help="Alto del framebuffer proyectado hacia C++ (por defecto: 600)")
-    parser.add_argument("--proj-fps", type=int, default=30, help="Tasa máxima de transmisión de imagen hacia C++ (por defecto: 30 FPS)")
-    parser.add_argument("--local-proj-window", action="store_true", help="Abrir también una ventana local de proyección SDL2 además del stream TCP")
-    parser.add_argument("--max-seconds", type=float, default=None, help="Tiempo límite opcional de ejecución (útil para pruebas automatizadas)")
-    parser.add_argument("--width", type=int, default=780, help="Ancho de la ventana de consola/telemetría")
-    parser.add_argument("--height", type=int, default=720, help="Alto de la ventana de consola/telemetría")
+    parser.add_argument("--rx-port", type=int, default=7000, help="Puerto UDP RX (solo modo legacy --protocol osc)")
+    parser.add_argument("--tx-port", type=int, default=7001, help="Puerto UDP TX (solo modo legacy --protocol osc)")
+    parser.add_argument("--proj-width", type=int, default=800, help="Ancho del framebuffer de proyección")
+    parser.add_argument("--proj-height", type=int, default=600, help="Alto del framebuffer de proyección")
+    parser.add_argument("--proj-fps", type=int, default=30, help="Tasa máxima TX hacia C++ (por defecto: 30 FPS)")
+    parser.add_argument(
+        "--local-proj-window",
+        action="store_true",
+        default=True,
+        help="Abrir la proyección en el segundo monitor por defecto (activo por defecto)",
+    )
+    parser.add_argument(
+        "--no-local-proj-window",
+        action="store_true",
+        help="Desactivar la apertura inicial de la ventana local de proyección",
+    )
+    parser.add_argument("--max-seconds", type=float, default=None, help="Tiempo límite opcional de ejecución")
+    parser.add_argument("--width", type=int, default=900, help="Ancho de la ventana del Menú Principal")
+    parser.add_argument("--height", type=int, default=740, help="Alto de la ventana del Menú Principal")
     args = parser.parse_args()
 
-    # 1. Ejecutar cuadro emergente de selección o generación aleatoria de semilla antes de abrir el juego
-    seed = prompt_seed_dialog(args.seed)
+    start_in_emulator = args.emulator or (args.protocol == "emulator")
+    open_proj_win = False if args.no_local_proj_window else bool(args.local_proj_window)
 
-    # 2. Crear puertos de recepción (RX) y transmisión (TX)
-    if args.protocol == "tcp":
-        tcp_bridge = SandboxTCPBridge(
-            host=args.host,
-            port=args.port,
-            max_tx_fps=args.proj_fps,
-            preserve_endpoint_on_env_load=True,
-        )
-        input_port = tcp_bridge
-        output_port = tcp_bridge
+    tcp_holder: list[SandboxTCPBridge] = []
+
+    def build_tcp_bridge() -> SandboxTCPBridge:
+        if not tcp_holder:
+            tcp_holder.append(
+                SandboxTCPBridge(
+                    host=args.host,
+                    port=args.port,
+                    max_tx_fps=args.proj_fps,
+                    preserve_endpoint_on_env_load=True,
+                )
+            )
+        return tcp_holder[0]
+
+    if start_in_emulator:
+        input_port = EmulatorSandInputAdapter()
+        output_port = OSCProjectionOutputAdapter(host=args.host, port=args.tx_port)
+        initial_mode = "EMULATOR"
+    elif args.protocol == "tcp":
+        bridge = build_tcp_bridge()
+        input_port = bridge
+        output_port = bridge
+        initial_mode = "TCP"
     else:
         input_port = OSCSandInputAdapter(ip=args.host, port=args.rx_port)
         output_port = OSCProjectionOutputAdapter(host=args.host, port=args.tx_port)
+        initial_mode = "OSC"
 
     try:
-        # 3. Instanciar el juego con herencia directa de los 2 modos (Cuadrículas + Capas Rasterizadas)
+        # Sin popup de semilla: si args.seed es None, usa semilla aleatoria automática silenciosa
         game = load_game_plugin(
             game_name=args.game,
             input_port=input_port,
             output_port=output_port,
             patient_id=args.patient,
             env_file=args.env,
-            seed=seed,
+            seed=args.seed,
         )
 
         if args.special and hasattr(game, "trigger_special_round"):
             game.trigger_special_round(args.special)
 
-        # 4. Iniciar el runner de la aplicación
         runner = PygameApplicationRunner(
             game=game,
             output_port=output_port,
+            hardware_input_factory=build_tcp_bridge,
             insp_width=args.width,
             insp_height=args.height,
             proj_size=(args.proj_width, args.proj_height),
-            open_local_proj_window=args.local_proj_window,
+            open_local_proj_window=open_proj_win,
+            initial_input_mode=initial_mode,
             max_seconds=args.max_seconds,
         )
         runner.run()
     finally:
         input_port.close()
+        for tb in tcp_holder:
+            tb.close()
 
 
 if __name__ == "__main__":

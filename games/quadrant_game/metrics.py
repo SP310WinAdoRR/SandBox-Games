@@ -54,7 +54,11 @@ class TherapyMetricsManager:
     def __init__(self, patient_id: str = "PACIENTE_01", output_dir: str | None = None, seed: str = ""):
         base_game_dir = os.path.dirname(os.path.abspath(__file__))
         self.patient_id = patient_id
-        self.output_dir = output_dir or os.path.join(base_game_dir, "records")
+        self.output_dir = (
+            output_dir
+            or os.environ.get("SANDBOX_GAMES_RECORDS_DIR")
+            or os.path.join(base_game_dir, "records")
+        )
         os.makedirs(self.output_dir, exist_ok=True)
         self.session = SessionData(
             patient_id=patient_id,

@@ -16,7 +16,7 @@ from core.layers import LayeredRendererMixin, RasterMaskLayer
 from core.procedural_seed import GenerativeSeed, RoundLevelSpec
 from .config_manager import ConfigManager
 from .game import QuadrantTherapyGame
-from .metrics import RoundMetric
+from .metrics import RoundMetric, TherapyMetricsManager
 from .shape_factory import TherapeuticShapeFactory, TherapeuticPathFactory
 
 
@@ -69,23 +69,92 @@ class LayeredQuadrantTherapyGame(QuadrantTherapyGame, LayeredRendererMixin):
         )
         self.init_layered_engine(map_w=self.RASTER_MAP_W, map_h=self.RASTER_MAP_H)
         self.seed: GenerativeSeed = seed_obj
+        self.is_custom_seed: bool = session_seed is not None
         self.round_history: list[RoundLevelSpec] = []
         self._manual_variation_counter: int = 0
+        self.session_mode: str = "PROGRESSIVE"  # PROGRESSIVE | GRID_ONLY | BOSS_SHAPE | WINDING_PATH
 
         # Si el adaptador de entrada soporta vincularse al mapa continuo de arena, enlazarlo
         if hasattr(self.provider, "bind_sand_map"):
             self.provider.bind_sand_map(self.sand_map)
 
+    def set_session_mode(self, mode: str) -> None:
+        """Define la modalidad terapéutica de progresión para la partida."""
+        valid = {"PROGRESSIVE", "GRID_ONLY", "BOSS_SHAPE", "WINDING_PATH"}
+        self.session_mode = mode if mode in valid else "PROGRESSIVE"
+        if self.is_match_started and self.state in (self.STATE_PREPARE_FLAT, self.STATE_ROUND_ACTIVE):
+            if self.session_mode == "GRID_ONLY":
+                self.trigger_normal_round()
+            elif self.session_mode in ("BOSS_SHAPE", "WINDING_PATH"):
+                self.trigger_special_round(self.session_mode, cycle_variation=False)
+
+    def set_session_seed(
+        self,
+        new_seed: GenerativeSeed | str | int | None,
+        restart_match: bool | None = None,
+        is_custom: bool | None = None,
+    ) -> GenerativeSeed:
+        """Actualiza la semilla procedural en ambos motores (Cuadrículas + Capas) y reinicia la partida."""
+        was_started = self.is_match_started
+        if self.metrics.session.rounds:
+            self.metrics.export_session()
+
+        seed_obj = new_seed if isinstance(new_seed, GenerativeSeed) else GenerativeSeed(new_seed)
+        self.generative_seed = seed_obj
+        self.session_seed = seed_obj.numeric_seed
+        self.seed = seed_obj
+        self.is_custom_seed = (new_seed is not None) if is_custom is None else bool(is_custom)
+        self.rng = seed_obj.get_rng()
+        self.round_history.clear()
+        self._manual_variation_counter = 0
+        self._cached_wm_entry = None
+        self._cached_layer_eval = None
+        self._cached_telemetry_geometry = None
+        self.metrics = TherapyMetricsManager(patient_id=self.metrics.patient_id, seed=seed_obj.seed_str)
+        self.provider.reset()
+        self.sand_map.reset()
+
+        should_restart = was_started if restart_match is None else bool(restart_match)
+        if should_restart:
+            self.start_new_game()
+            self.show_toast(f"Partida reiniciada con semilla: {seed_obj.seed_str}")
+        else:
+            self.round_number = 0
+            self.score = 0
+            self.hold_elapsed = 0.0
+            self.active_targets.clear()
+            self.render_mode = self.RENDER_MODE_GRID
+            self.active_layers = []
+            self.active_composite_shape = None
+            self.active_layer_phase = None
+            self.active_layer_archetype = None
+            self.state = self.STATE_WELCOME
+            self.show_toast(f"Semilla configurada: {seed_obj.seed_str}")
+        return seed_obj
+
+    def reset_to_welcome(self) -> None:
+        """Restablece completamente la sesión de juego (Modo 1 y Modo 2) de vuelta al menú inicial."""
+        super().reset_to_welcome()
+        self.round_history.clear()
+        self._manual_variation_counter = 0
+        self.render_mode = self.RENDER_MODE_GRID
+        self.active_layers = []
+        self.active_composite_shape = None
+        self.active_layer_phase = None
+        self.active_layer_archetype = None
+        self._cached_layer_eval = None
+        self._cached_telemetry_geometry = None
+        self.sand_map.reset()
+
     @property
     def title(self) -> str:
         """
-        Título descriptivo del juego incluyendo el identificador de la semilla activa.
-
-        Returns:
-            str: Título formateado con la semilla generativa de la sesión.
+        Título descriptivo del juego (solo muestra la semilla si fue personalizada explícitamente).
         """
         base_t = super().title
-        return f"{base_t} [Semilla: {self.seed.seed_str}]"
+        if self.is_custom_seed:
+            return f"{base_t} [Semilla: {self.seed.seed_str}]"
+        return base_t
 
     # =========================================================================
     # GENERACIÓN PROCEDURAL DETERMINISTA POR RONDA (CUADRÍCULAS vs CAPAS)
@@ -149,6 +218,10 @@ class LayeredQuadrantTherapyGame(QuadrantTherapyGame, LayeredRendererMixin):
             special_phase = None
         elif force_special is not None:
             special_phase = force_special
+        elif self.session_mode == "GRID_ONLY":
+            special_phase = None
+        elif self.session_mode in ("BOSS_SHAPE", "WINDING_PATH"):
+            special_phase = self.session_mode
         else:
             special_phase = self._select_special_phase_for_round(round_num)
 
@@ -688,36 +761,17 @@ class LayeredQuadrantTherapyGame(QuadrantTherapyGame, LayeredRendererMixin):
         super().handle_key_event(event)
 
     def handle_inspector_click(self, mx: int, my: int) -> bool:
-        """
-        Procesa clics del ratón sobre los botones interactivos de la cabecera de telemetría.
-
-        Args:
-            mx (int): Posición horizontal del ratón en la ventana del inspector.
-            my (int): Posición vertical del ratón en la ventana del inspector.
-
-        Returns:
-            bool: True si el clic interactuó con un botón registrado en 'ui_hitboxes'.
-        """
-        for rect, action, payload in self.ui_hitboxes:
-            if rect.collidepoint(mx, my):
-                if action == "TRIGGER_SPECIAL":
-                    if payload == "NONE":
-                        self.trigger_normal_round()
-                    else:
-                        self.trigger_special_round(str(payload), cycle_variation=True)
-                    return True
-                elif action == "RESET_SAND":
-                    self.provider.reset()
-                    self.sand_map.reset()
-                    self.show_toast("Arena nivelada a 0.0 mm")
-                    return True
+        """Delega clics de la ventana principal al caparazón unificado 'SandboxAppShell'."""
         return super().handle_inspector_click(mx, my)
 
     def _render_seed_watermark(self, surface: pygame.Surface) -> None:
         """
-        Dibuja una marca de agua discreta y translúcida con la semilla activa y el modo,
-        cacheando la superficie renderizada para cero costo por frame.
+        Dibuja una marca de agua discreta con la semilla activa únicamente cuando el usuario
+        configuró explícitamente una semilla personalizada (de lo contrario la semilla aleatoria
+        opera de forma 100% transparente en segundo plano).
         """
+        if not getattr(self, "is_custom_seed", False):
+            return
         from .game import get_cached_font
 
         w, h = surface.get_size()
