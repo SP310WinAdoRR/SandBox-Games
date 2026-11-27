@@ -51,6 +51,12 @@ class ISandInputPort(ABC):
         """
         pass
 
+    def close(self) -> None:
+        """
+        Libera recursos de red o hardware asociados al puerto de entrada al finalizar la sesión.
+        """
+        pass
+
 
 class IProjectionOutputPort(ABC):
     """

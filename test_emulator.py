@@ -79,7 +79,10 @@ def main() -> None:
         )
         runner.run()
     finally:
-        input_port.close()
+        if hasattr(input_port, "close"):
+            input_port.close()
+        if output_port is not input_port and hasattr(output_port, "close"):
+            output_port.close()
         for tb in tcp_holder:
             tb.close()
 

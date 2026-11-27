@@ -144,6 +144,10 @@ class EmulatorSandInputAdapter(ISandInputPort):
         if self.sand_map is not None:
             self.sand_map.reset()
 
+    def close(self) -> None:
+        """Cierre sin operación para compatibilidad uniforme con adaptadores de red."""
+        pass
+
 
 class PygameApplicationRunner:
     """
