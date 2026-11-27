@@ -250,29 +250,43 @@ class PygameApplicationRunner:
     def __init__(
         self,
         game: ISandboxGame,
+        output_port: IProjectionOutputPort | None = None,
         insp_width: int = 760,
         insp_height: int = 720,
         fps: int = 60,
+        proj_size: tuple[int, int] = (800, 600),
+        open_local_proj_window: bool = False,
+        max_seconds: float | None = None,
     ):
         """
         Inicializa el orquestador de ejecución.
 
         Args:
             game (ISandboxGame): Instancia del juego a ejecutar.
+            output_port (IProjectionOutputPort | None): Puerto de salida hacia el motor C++ para transmisión de frames.
             insp_width (int): Ancho en píxeles de la ventana del supervisor.
             insp_height (int): Alto en píxeles de la ventana del supervisor.
             fps (int): Tasa de cuadros por segundo máxima (por defecto 60).
+            proj_size (tuple[int, int]): Dimensiones (ancho, alto) del framebuffer proyectado hacia C++.
+            open_local_proj_window (bool): Si es True, abre además una segunda ventana SDL2 local de proyección.
+            max_seconds (float | None): Duración máxima opcional en segundos antes de cerrar automáticamente.
         """
         self.game = game
+        self.output_port = output_port
         self.insp_width = insp_width
         self.insp_height = insp_height
         self.fps = fps
+        self.proj_size = (max(64, int(proj_size[0])), max(64, int(proj_size[1])))
+        self.open_local_proj_window = bool(open_local_proj_window)
+        self.max_seconds = max_seconds
 
     def run(self) -> None:
         """
         Ejecuta el bucle principal de la aplicación hasta que se señale el cierre.
-        Garantiza la invocación del método 'shutdown()' del juego al salir.
+        Renderiza tanto la consola clínica como el framebuffer de proyección transmitido a C++.
         """
+        import time
+
         pygame.init()
         pygame.font.init()
 
@@ -283,12 +297,38 @@ class PygameApplicationRunner:
             resizable=True,
         )
 
+        local_proj_win: pygame.Window | None = None
+        if self.open_local_proj_window:
+            displays = pygame.display.get_desktop_sizes()
+            if len(displays) >= 2:
+                pw, ph = displays[1]
+                local_proj_win = pygame.Window(
+                    "Magic Sandbox — Proyección Local",
+                    size=(pw, ph),
+                    position=windowpos_centered_display(1),
+                    borderless=True,
+                )
+            else:
+                local_proj_win = pygame.Window(
+                    "Magic Sandbox — Proyección Local",
+                    size=self.proj_size,
+                    position=(40, 40),
+                    resizable=True,
+                )
+
+        # Superficie offscreen dedicada para empaquetado y transmisión hacia el motor C++
+        offscreen_proj = pygame.Surface(self.proj_size)
+
         clock = pygame.time.Clock()
         running = True
+        start_ts = time.perf_counter()
 
         try:
             while running:
                 dt = clock.tick(self.fps) / 1000.0
+                if self.max_seconds is not None and (time.perf_counter() - start_ts) >= self.max_seconds:
+                    running = False
+                    break
 
                 for event in pygame.event.get():
                     if event.type in (pygame.QUIT, pygame.WINDOWCLOSE):
@@ -299,15 +339,33 @@ class PygameApplicationRunner:
                         else:
                             self.game.handle_key_event(event)
                     elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
-                        self.game.handle_inspector_click(event.pos[0], event.pos[1])
+                        evt_win = getattr(event, "window", None)
+                        if evt_win is None or evt_win == window:
+                            self.game.handle_inspector_click(event.pos[0], event.pos[1])
 
-                # Actualización lógica del frame
+                # 1. Actualización lógica del frame
                 self.game.update(dt)
 
-                # Renderizado de la consola de supervisión
+                # 2. Renderizado y transmisión del framebuffer proyectado hacia C++ (Modo 1 y Modo 2)
+                if self.output_port is not None:
+                    self.game.render_projection(offscreen_proj)
+                    self.output_port.send_projection_frame(offscreen_proj)
+
+                if local_proj_win is not None:
+                    p_surf = local_proj_win.get_surface()
+                    if p_surf.get_size() == self.proj_size and self.output_port is not None:
+                        p_surf.blit(offscreen_proj, (0, 0))
+                    else:
+                        self.game.render_projection(p_surf)
+                    local_proj_win.flip()
+
+                # 3. Renderizado de la consola de supervisión clínica
                 surf = window.get_surface()
                 self.game.render_inspector(surf, is_emulator=False)
                 window.flip()
         finally:
             self.game.shutdown()
+            if local_proj_win is not None:
+                local_proj_win.destroy()
+            window.destroy()
             pygame.quit()

@@ -291,6 +291,7 @@ class StarPrimitive(ShapePrimitive):
         self.inner_radius = self.outer_radius * self.inner_ratio
         self.points = max(3, min(8, int(points)))
         self.rotation_deg = float(rotation_deg)
+        self._cached_vertices: list[tuple[float, float]] | None = None
 
     def get_vertices(self) -> list[tuple[float, float]]:
         """
@@ -299,6 +300,8 @@ class StarPrimitive(ShapePrimitive):
         Returns:
             list[tuple[float, float]]: Vértices poligonales ordenados.
         """
+        if self._cached_vertices is not None:
+            return self._cached_vertices
         vertices = []
         angle_offset = math.radians(self.rotation_deg)
         total_v = self.points * 2
@@ -308,6 +311,7 @@ class StarPrimitive(ShapePrimitive):
             px = self.cx + r * math.cos(ang)
             py = self.cy + r * math.sin(ang)
             vertices.append((px, py))
+        self._cached_vertices = vertices
         return vertices
 
     def render(self, surface: pygame.Surface, color_override: tuple[int, int, int] | None = None) -> None:
@@ -372,14 +376,17 @@ class RegularPolygonPrimitive(ShapePrimitive):
         self.radius = max(10.0, float(radius))
         self.sides = max(3, min(8, int(sides)))
         self.rotation_deg = float(rotation_deg)
+        self._cached_vertices: list[tuple[float, float]] | None = None
 
     def get_vertices(self) -> list[tuple[float, float]]:
         """
-        Calcula los N vértices del polígono regular regular.
+        Calcula los N vértices del polígono regular.
 
         Returns:
             list[tuple[float, float]]: Coordenadas cartesianas de los vértices.
         """
+        if self._cached_vertices is not None:
+            return self._cached_vertices
         vertices = []
         angle_offset = math.radians(self.rotation_deg)
         step = (2.0 * math.pi) / self.sides
@@ -388,6 +395,7 @@ class RegularPolygonPrimitive(ShapePrimitive):
             px = self.cx + self.radius * math.cos(ang)
             py = self.cy + self.radius * math.sin(ang)
             vertices.append((px, py))
+        self._cached_vertices = vertices
         return vertices
 
     def render(self, surface: pygame.Surface, color_override: tuple[int, int, int] | None = None) -> None:
@@ -672,39 +680,40 @@ class CompositeTherapeuticShape:
         self.tolerance_percent = round(max(0.15, min(0.40, base_tol * var_clamped)), 3)
         self.recommended_threshold_mm = round(max(14.0, min(48.0, base_th * var_clamped)), 1)
         self.sand_tolerance_mm = round(max(4.0, self.recommended_threshold_mm * self.tolerance_percent), 1)
+        self._cached_base_surfaces: dict[tuple[int, int], pygame.Surface] = {}
 
     def render(self, surface: pygame.Surface, progress_ratio: float = 0.70, draw_hud_bar: bool = True) -> None:
         """
-        Dibuja todas las primitivas superpuestas en la superficie destino con escalado suave automático.
-
-        Args:
-            surface (pygame.Surface): Superficie sobre la cual renderizar la composición.
-            progress_ratio (float): Proporción de la barra de progreso inferior (0.0 a 1.0).
-            draw_hud_bar (bool): Indica si se dibuja la barra de progreso inferior del proyector.
+        Dibuja la composición geométrica cacheando el lienzo base escalado por resolución
+        (smoothscale se ejecuta una única vez al inicio de la ronda; ~0.15 ms en cuadros sucesivos).
         """
         target_w, target_h = surface.get_size()
-        if (target_w, target_h) == (self.width, self.height):
-            canvas = surface
-            scaled = False
-        else:
-            canvas = pygame.Surface((self.width, self.height))
-            scaled = True
+        size_key = (target_w, target_h)
+        cached_bg = self._cached_base_surfaces.get(size_key)
 
-        canvas.fill(COLOR_CYAN_BG)
-        for p in self.primitives:
-            p.render(canvas)
+        if cached_bg is None:
+            if len(self._cached_base_surfaces) > 4:
+                self._cached_base_surfaces.clear()
+            raw_canvas = pygame.Surface((self.width, self.height))
+            raw_canvas.fill(COLOR_CYAN_BG)
+            for p in self.primitives:
+                p.render(raw_canvas)
+            if size_key == (self.width, self.height):
+                cached_bg = raw_canvas
+            else:
+                cached_bg = pygame.transform.smoothscale(raw_canvas, size_key)
+            self._cached_base_surfaces[size_key] = cached_bg
+
+        surface.blit(cached_bg, (0, 0))
 
         if draw_hud_bar:
-            bar_h = int(self.height * 0.025)
-            bar_y = self.height - bar_h - 10
-            margin_x = 20
-            total_w = self.width - 2 * margin_x
+            bar_h = max(6, int(target_h * 0.025))
+            bar_y = target_h - bar_h - max(6, int(target_h * 0.016))
+            margin_x = max(12, int(target_w * 0.025))
+            total_w = max(20, target_w - 2 * margin_x)
             ratio = max(0.0, min(1.0, float(progress_ratio)))
-            pygame.draw.rect(canvas, (255, 255, 255), (margin_x, bar_y, total_w, bar_h))
-            pygame.draw.rect(canvas, (0, 90, 220), (margin_x, bar_y, int(total_w * ratio), bar_h))
-
-        if scaled:
-            pygame.transform.smoothscale(canvas, (target_w, target_h), surface)
+            pygame.draw.rect(surface, (255, 255, 255), (margin_x, bar_y, total_w, bar_h))
+            pygame.draw.rect(surface, (0, 90, 220), (margin_x, bar_y, int(total_w * ratio), bar_h))
 
     def sample_point_action(self, x: float, y: float) -> ShapePrimitive | None:
         """

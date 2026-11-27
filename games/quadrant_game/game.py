@@ -25,6 +25,21 @@ from .config_manager import (
 )
 
 
+_FONT_CACHE: dict[tuple[str, int, bool], pygame.font.Font] = {}
+
+
+def get_cached_font(family: str, size: int, bold: bool = False) -> pygame.font.Font:
+    """Retorna una instancia cacheada de 'pygame.font.Font' evitando recargar FreeType cada frame."""
+    key = (family, max(8, int(size)), bool(bold))
+    cached = _FONT_CACHE.get(key)
+    if cached is None:
+        if len(_FONT_CACHE) > 64:
+            _FONT_CACHE.clear()
+        cached = pygame.font.SysFont(key[0], key[1], bold=key[2])
+        _FONT_CACHE[key] = cached
+    return cached
+
+
 def _lerp_color(c1: tuple[int, int, int], c2: tuple[int, int, int], t: float) -> tuple[int, int, int]:
     """
     Interpola linealmente entre dos colores RGB.
@@ -729,14 +744,45 @@ class QuadrantTherapyGame(ISandboxGame):
             surface (pygame.Surface): Superficie sobre la cual renderizar la consola.
             is_emulator (bool): Bandera indicando ejecución en entorno de emulación.
         """
-        self.ui_hitboxes.clear()
         w, h = surface.get_size()
-        surface.fill((16, 20, 28))
+        insp_state_sig = (
+            w,
+            h,
+            is_emulator,
+            self.inspector_tab,
+            self.state,
+            self.round_number,
+            getattr(self, "render_mode", "GRID"),
+            getattr(self, "active_layer_archetype", None),
+            self.editing_field,
+            self.editing_buffer,
+            self.config_mgr.active_file,
+            self.status_toast_msg if time.time() < self.status_toast_until else "",
+        )
+        frame_tick = getattr(self, "_insp_frame_tick", 0) + 1
+        self._insp_frame_tick = frame_tick
+        cached_insp = getattr(self, "_cached_insp_surface", None)
+        if (
+            cached_insp is not None
+            and getattr(self, "_cached_insp_sig", None) == insp_state_sig
+            and (frame_tick % 3 != 0)
+        ):
+            surface.blit(cached_insp, (0, 0))
+            return
 
-        font_title = pygame.font.SysFont("Arial", 15, bold=True)
-        font_sec = pygame.font.SysFont("Arial", 13, bold=True)
-        font_body = pygame.font.SysFont("Arial", 12)
-        font_mono = pygame.font.SysFont("DejaVu Sans Mono", 11, bold=True)
+        if cached_insp is None or cached_insp.get_size() != (w, h):
+            cached_insp = pygame.Surface((w, h))
+            self._cached_insp_surface = cached_insp
+        self._cached_insp_sig = insp_state_sig
+
+        self.ui_hitboxes.clear()
+        target = cached_insp
+        target.fill((16, 20, 28))
+
+        font_title = get_cached_font("Arial", 15, bold=True)
+        font_sec = get_cached_font("Arial", 13, bold=True)
+        font_body = get_cached_font("Arial", 12)
+        font_mono = get_cached_font("DejaVu Sans Mono", 11, bold=True)
 
         pad = 14
         y_cursor = 10
@@ -747,40 +793,42 @@ class QuadrantTherapyGame(ISandboxGame):
         tab2_rect = pygame.Rect(pad + tab_w + 8, y_cursor, tab_w, 36)
 
         is_mon = (self.inspector_tab == self.TAB_MONITOR)
-        pygame.draw.rect(surface, (0, 145, 185) if is_mon else (28, 36, 50), tab1_rect, border_radius=8)
-        pygame.draw.rect(surface, (100, 220, 255) if is_mon else (60, 75, 100), tab1_rect, 2 if is_mon else 1, border_radius=8)
+        pygame.draw.rect(target, (0, 145, 185) if is_mon else (28, 36, 50), tab1_rect, border_radius=8)
+        pygame.draw.rect(target, (100, 220, 255) if is_mon else (60, 75, 100), tab1_rect, 2 if is_mon else 1, border_radius=8)
         t1_s = font_title.render("1. MONITOREO Y TELEMETRÍA", True, (255, 255, 255) if is_mon else (165, 185, 210))
-        surface.blit(t1_s, (tab1_rect.centerx - t1_s.get_width() // 2, tab1_rect.centery - t1_s.get_height() // 2))
+        target.blit(t1_s, (tab1_rect.centerx - t1_s.get_width() // 2, tab1_rect.centery - t1_s.get_height() // 2))
         self.ui_hitboxes.append((tab1_rect, "SWITCH_TAB", self.TAB_MONITOR))
 
         is_cfg = (self.inspector_tab == self.TAB_CONFIG)
-        pygame.draw.rect(surface, (0, 145, 185) if is_cfg else (28, 36, 50), tab2_rect, border_radius=8)
-        pygame.draw.rect(surface, (100, 220, 255) if is_cfg else (60, 75, 100), tab2_rect, 2 if is_cfg else 1, border_radius=8)
+        pygame.draw.rect(target, (0, 145, 185) if is_cfg else (28, 36, 50), tab2_rect, border_radius=8)
+        pygame.draw.rect(target, (100, 220, 255) if is_cfg else (60, 75, 100), tab2_rect, 2 if is_cfg else 1, border_radius=8)
         t2_s = font_title.render(f"2. CONFIGURACIÓN ({self.config_mgr.active_file})", True, (255, 255, 255) if is_cfg else (165, 185, 210))
-        surface.blit(t2_s, (tab2_rect.centerx - t2_s.get_width() // 2, tab2_rect.centery - t2_s.get_height() // 2))
+        target.blit(t2_s, (tab2_rect.centerx - t2_s.get_width() // 2, tab2_rect.centery - t2_s.get_height() // 2))
         self.ui_hitboxes.append((tab2_rect, "SWITCH_TAB", self.TAB_CONFIG))
 
         y_cursor += 46
 
         if self.inspector_tab == self.TAB_MONITOR:
-            self._render_monitor_tab(surface, w, h, pad, y_cursor, is_emulator, font_sec, font_body, font_mono)
+            self._render_monitor_tab(target, w, h, pad, y_cursor, is_emulator, font_sec, font_body, font_mono)
         else:
             self.telemetry_map_rect = None
-            self._render_config_tab(surface, w, h, pad, y_cursor, font_sec, font_body, font_mono)
+            self._render_config_tab(target, w, h, pad, y_cursor, font_sec, font_body, font_mono)
 
         # Despliegue de notificación flotante (toast) si existe un mensaje activo
         if time.time() < self.status_toast_until and self.status_toast_msg:
             toast_s = font_sec.render(self.status_toast_msg, True, (255, 255, 255))
             tw = toast_s.get_width() + 28
             t_rect = pygame.Rect((w - tw) // 2, h - 58, tw, 28)
-            pygame.draw.rect(surface, (0, 155, 95), t_rect, border_radius=6)
-            pygame.draw.rect(surface, (180, 255, 210), t_rect, 1, border_radius=6)
-            surface.blit(toast_s, (t_rect.centerx - toast_s.get_width() // 2, t_rect.centery - toast_s.get_height() // 2))
+            pygame.draw.rect(target, (0, 155, 95), t_rect, border_radius=6)
+            pygame.draw.rect(target, (180, 255, 210), t_rect, 1, border_radius=6)
+            target.blit(toast_s, (t_rect.centerx - toast_s.get_width() // 2, t_rect.centery - toast_s.get_height() // 2))
 
         # Barra inferior informativa con los atajos de teclado del sistema
         ctrl_txt = "[ESP]: Iniciar/Saltar | [R]: Aplanar | [F]: Figura | [C]: Camino | [N]: Cuadrantes | [Rueda]: Pincel"
         ctrl_s = font_body.render(ctrl_txt, True, (145, 165, 190))
-        surface.blit(ctrl_s, (w // 2 - ctrl_s.get_width() // 2, h - 22))
+        target.blit(ctrl_s, (w // 2 - ctrl_s.get_width() // 2, h - 22))
+
+        surface.blit(target, (0, 0))
 
     def _render_telemetry_section1(
         self,
@@ -904,10 +952,13 @@ class QuadrantTherapyGame(ISandboxGame):
 
         rounds = self.metrics.session.rounds
         won_rounds = [r for r in rounds if r.success]
+        distinct_total = len({r.round_number for r in rounds})
+        distinct_won = self.metrics.session.rounds_completed
         avg_time = (sum(r.time_taken_sec for r in won_rounds) / len(won_rounds)) if won_rounds else 0.0
 
-        left_times = [r.time_taken_sec for r in won_rounds if (r.target_quadrant % self.cols) < (self.cols / 2)]
-        right_times = [r.time_taken_sec for r in won_rounds if (r.target_quadrant % self.cols) >= (self.cols / 2)]
+        bilat_won = [r for r in won_rounds if getattr(r, "is_bilateral_cell", True)]
+        left_times = [r.time_taken_sec for r in bilat_won if (r.target_quadrant % self.cols) < (self.cols / 2)]
+        right_times = [r.time_taken_sec for r in bilat_won if (r.target_quadrant % self.cols) >= (self.cols / 2)]
         avg_left = (sum(left_times) / len(left_times)) if left_times else 0.0
         avg_right = (sum(right_times) / len(right_times)) if right_times else 0.0
 
@@ -926,7 +977,7 @@ class QuadrantTherapyGame(ISandboxGame):
             f"Paciente ID: {self.metrics.patient_id}",
             f"Estado: {self.state} (Nivel {self.round_number} | {mode_info})",
             f"Tiempo: {max(0.0, self.time_left):.2f}s / {self.time_limit:.1f}s{hold_str}",
-            f"Rondas: {len(won_rounds)}/{len(rounds)} | Puntaje: {self.score}",
+            f"Rondas: {distinct_won}/{distinct_total} | Puntaje: {self.score}",
         ]
         seed_val = self.generative_seed.seed_str if getattr(self, "generative_seed", None) else "No fijada"
         metrics_right = [
@@ -1256,103 +1307,125 @@ class QuadrantTherapyGame(ISandboxGame):
             ratio (float): Proporción de tiempo restante [0.0, 1.0].
             opacity (int): Nivel de opacidad alfa (20 a 220).
         """
-        overlay = pygame.Surface((radius * 2 + 10, radius * 2 + 10), pygame.SRCALPHA)
+        dim = radius * 2 + 10
         ocx, ocy = radius + 5, radius + 5
+        angle_bucket = int(round(max(0.0, min(1.0, ratio)) * 180.0))  # Pasos de 2 grados
+        alpha = max(20, min(220, int(opacity)))
+        cache_key = (radius, angle_bucket, alpha)
 
-        pygame.draw.circle(overlay, (0, 0, 0, 35), (ocx, ocy), radius)
+        cached_pie = getattr(self, "_cached_pie_entry", None)
+        if cached_pie is None or cached_pie[0] != cache_key:
+            overlay = getattr(self, "_pie_surface_buf", None)
+            if overlay is None or overlay.get_size() != (dim, dim):
+                overlay = pygame.Surface((dim, dim), pygame.SRCALPHA)
+                self._pie_surface_buf = overlay
+            else:
+                overlay.fill((0, 0, 0, 0))
 
-        if ratio > 0.001:
-            alpha = max(20, min(220, int(opacity)))
-            pie_color = (255, 255, 255, alpha) if ratio > 0.25 else (255, 235, 80, min(230, alpha + 20))
+            pygame.draw.circle(overlay, (0, 0, 0, 35), (ocx, ocy), radius)
 
-            num_segments = max(3, int(90 * ratio))
-            start_angle = -math.pi / 2
-            end_angle = start_angle + (2 * math.pi * ratio)
+            q_ratio = angle_bucket / 180.0
+            if q_ratio > 0.001:
+                pie_color = (255, 255, 255, alpha) if q_ratio > 0.25 else (255, 235, 80, min(230, alpha + 20))
+                num_segments = max(3, int(64 * q_ratio))
+                start_angle = -math.pi / 2
+                end_angle = start_angle + (2 * math.pi * q_ratio)
 
-            points = [(ocx, ocy)]
-            for i in range(num_segments + 1):
-                ang = start_angle + (end_angle - start_angle) * (i / num_segments)
-                px = ocx + int(radius * math.cos(ang))
-                py = ocy + int(radius * math.sin(ang))
-                points.append((px, py))
+                points = [(ocx, ocy)]
+                for i in range(num_segments + 1):
+                    ang = start_angle + (end_angle - start_angle) * (i / num_segments)
+                    points.append((ocx + int(radius * math.cos(ang)), ocy + int(radius * math.sin(ang))))
 
-            if len(points) >= 3:
-                pygame.draw.polygon(overlay, pie_color, points)
+                if len(points) >= 3:
+                    pygame.draw.polygon(overlay, pie_color, points)
 
-        pygame.draw.circle(overlay, (0, 0, 0, 65), (ocx, ocy), radius, 3)
-        surface.blit(overlay, (cx - ocx, cy - ocy))
+            pygame.draw.circle(overlay, (0, 0, 0, 65), (ocx, ocy), radius, 3)
+            cached_pie = (cache_key, overlay)
+            self._cached_pie_entry = cached_pie
+
+        surface.blit(cached_pie[1], (cx - ocx, cy - ocy))
 
     def _draw_superimposed_hud(self, surface: pygame.Surface, width: int, height: int) -> None:
         """
-        Dibuja los elementos textuales proyectados del HUD:
-          - Número de nivel/ronda y puntaje en las esquinas superiores.
-          - Avisos e instrucciones centrales según el estado del juego.
-
-        Args:
-            surface (pygame.Surface): Superficie de proyección sobre la cual dibujar.
-            width (int): Ancho de la superficie.
-            height (int): Alto de la superficie.
+        Dibuja los elementos textuales proyectados del HUD directamente con pequeñas superficies
+        cacheadas (eliminando la asignación full-screen 'SRCALPHA' de ~8.3 MB por fotograma).
         """
-        hud_layer = pygame.Surface((width, height), pygame.SRCALPHA)
+        f_hud_sz = max(14, int(height * 0.038))
+        f_title_sz = max(18, int(height * 0.050))
+        f_sub_sz = max(12, int(height * 0.032))
 
-        font_hud = pygame.font.SysFont("Arial", int(height * 0.038), bold=True)
-        font_title = pygame.font.SysFont("Arial", int(height * 0.050), bold=True)
-        font_sub = pygame.font.SysFont("Arial", int(height * 0.032), bold=True)
+        font_hud = get_cached_font("Arial", f_hud_sz, bold=True)
+        font_title = get_cached_font("Arial", f_title_sz, bold=True)
+        font_sub = get_cached_font("Arial", f_sub_sz, bold=True)
 
         safe_x = int(width * 0.12)
         safe_y = int(height * 0.08)
 
         if self.round_number > 0:
-            lvl_shadow = font_hud.render(f"NIVEL {self.round_number}", True, (0, 0, 0, 100))
-            pts_shadow = font_hud.render(f"{self.score} PTS", True, (0, 0, 0, 100))
-            lvl_fg = font_hud.render(f"NIVEL {self.round_number}", True, (255, 255, 255, 135))
-            pts_fg = font_hud.render(f"{self.score} PTS", True, (255, 255, 255, 135))
+            stats_key = (f_hud_sz, self.round_number, self.score)
+            cached_stats = getattr(self, "_cached_hud_stats", None)
+            if cached_stats is None or cached_stats[0] != stats_key:
+                lvl_txt = f"NIVEL {self.round_number}"
+                pts_txt = f"{self.score} PTS"
+                lvl_sh = font_hud.render(lvl_txt, True, (0, 0, 0))
+                lvl_sh.set_alpha(100)
+                lvl_fg = font_hud.render(lvl_txt, True, (255, 255, 255))
+                lvl_fg.set_alpha(135)
+                pts_sh = font_hud.render(pts_txt, True, (0, 0, 0))
+                pts_sh.set_alpha(100)
+                pts_fg = font_hud.render(pts_txt, True, (255, 255, 255))
+                pts_fg.set_alpha(135)
+                cached_stats = (stats_key, lvl_sh, lvl_fg, pts_sh, pts_fg)
+                self._cached_hud_stats = cached_stats
 
-            hud_layer.blit(lvl_shadow, (safe_x + 2, safe_y + 2))
-            hud_layer.blit(lvl_fg, (safe_x, safe_y))
-
+            _, lvl_sh, lvl_fg, pts_sh, pts_fg = cached_stats
+            surface.blit(lvl_sh, (safe_x + 2, safe_y + 2))
+            surface.blit(lvl_fg, (safe_x, safe_y))
             px = width - safe_x - pts_fg.get_width()
-            hud_layer.blit(pts_shadow, (px + 2, safe_y + 2))
-            hud_layer.blit(pts_fg, (px, safe_y))
+            surface.blit(pts_sh, (px + 2, safe_y + 2))
+            surface.blit(pts_fg, (px, safe_y))
 
         cx, cy = width // 2, height // 2
         if self.state == self.STATE_WELCOME:
-            self._blit_centered_translucent(hud_layer, "ESPACIO PARA INICIAR", font_title, cx, cy)
+            self._blit_centered_translucent(surface, "ESPACIO PARA INICIAR", font_title, cx, cy)
         elif self.state == self.STATE_PREPARE_FLAT:
-            self._blit_centered_translucent(hud_layer, "NIVELA LA ARENA", font_title, cx, cy)
+            self._blit_centered_translucent(surface, "NIVELA LA ARENA", font_title, cx, cy)
         elif self.state == self.STATE_GAME_OVER:
-            self._blit_centered_translucent(hud_layer, f"FIN DEL JUEGO — {self.score} PTS", font_title, cx, cy - 22)
-            self._blit_centered_translucent(hud_layer, "ESPACIO PARA REINICIAR", font_sub, cx, cy + 28)
-
-        surface.blit(hud_layer, (0, 0))
+            self._blit_centered_translucent(surface, f"FIN DEL JUEGO — {self.score} PTS", font_title, cx, cy - 22)
+            self._blit_centered_translucent(surface, "ESPACIO PARA REINICIAR", font_sub, cx, cy + 28)
 
     def _blit_centered_translucent(
         self,
-        layer: pygame.Surface,
+        surface: pygame.Surface,
         text: str,
         font: pygame.font.Font,
         cx: int,
         cy: int,
     ) -> None:
         """
-        Dibuja un texto centrado sobre una caja translúcida con sombra arrojada para legibilidad sobre arena.
-
-        Args:
-            layer (pygame.Surface): Superficie destino con canal alfa.
-            text (str): Mensaje a desplegar.
-            font (pygame.font.Font): Tipografía a emplear.
-            cx (int): Coordenada horizontal del centro.
-            cy (int): Coordenada vertical del centro.
+        Dibuja una tarjeta compacta translúcida centrada sobre 'surface' sin crear capas full-screen.
         """
-        shadow = font.render(text, True, (0, 0, 0, 120))
-        fg = font.render(text, True, (255, 255, 255, 175))
-        pad_x, pad_y = 22, 10
-        bg_rect = pygame.Rect(
-            cx - fg.get_width() // 2 - pad_x,
-            cy - fg.get_height() // 2 - pad_y,
-            fg.get_width() + pad_x * 2,
-            fg.get_height() + pad_y * 2
-        )
-        pygame.draw.rect(layer, (0, 0, 0, 65), bg_rect, border_radius=10)
-        layer.blit(shadow, (cx - fg.get_width() // 2 + 2, cy - fg.get_height() // 2 + 2))
-        layer.blit(fg, (cx - fg.get_width() // 2, cy - fg.get_height() // 2))
+        cache_dict: dict[tuple[int, str], pygame.Surface] = getattr(self, "_centered_banner_cache", None)
+        if cache_dict is None:
+            cache_dict = {}
+            self._centered_banner_cache = cache_dict
+
+        key = (id(font), text)
+        card = cache_dict.get(key)
+        if card is None:
+            if len(cache_dict) > 16:
+                cache_dict.clear()
+            shadow = font.render(text, True, (0, 0, 0))
+            shadow.set_alpha(120)
+            fg = font.render(text, True, (255, 255, 255))
+            fg.set_alpha(180)
+            pad_x, pad_y = 22, 10
+            cw = fg.get_width() + pad_x * 2
+            ch = fg.get_height() + pad_y * 2
+            card = pygame.Surface((cw, ch), pygame.SRCALPHA)
+            pygame.draw.rect(card, (0, 0, 0, 68), card.get_rect(), border_radius=10)
+            card.blit(shadow, (pad_x + 2, pad_y + 2))
+            card.blit(fg, (pad_x, pad_y))
+            cache_dict[key] = card
+
+        surface.blit(card, (cx - card.get_width() // 2, cy - card.get_height() // 2))

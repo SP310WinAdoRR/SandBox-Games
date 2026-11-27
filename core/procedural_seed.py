@@ -552,7 +552,10 @@ class ProceduralGameWrapper(ISandboxGame):
         """
         Dibuja una insignia con la semilla activa y modo procedural en la consola clínica del supervisor.
         """
-        font_badge = pygame.font.SysFont("Arial", 11, bold=True)
+        font_badge = getattr(self, "_font_badge_cache", None)
+        if font_badge is None:
+            font_badge = pygame.font.SysFont("Arial", 11, bold=True)
+            self._font_badge_cache = font_badge
         w, _ = surface.get_size()
         spec_arch = getattr(self.wrapped_game, "active_special_archetype", None)
         if spec_arch:
@@ -578,14 +581,19 @@ class ProceduralGameWrapper(ISandboxGame):
         Superpone una marca visual sutil con el identificador de la semilla en la proyección para registro audiovisual.
         """
         _, h = surface.get_size()
-        font_hud = pygame.font.SysFont("Arial", 10, bold=True)
+        font_hud = getattr(self, "_font_hud_cache", None)
+        if font_hud is None:
+            font_hud = pygame.font.SysFont("Arial", 10, bold=True)
+            self._font_hud_cache = font_hud
         spec_arch = getattr(self.wrapped_game, "active_special_archetype", None)
         if spec_arch:
             text = f"ID SEMILLA: {self.seed.seed_str} | MODO: {spec_arch}"
         else:
             text = f"ID SEMILLA: {self.seed.seed_str}"
-        shadow = font_hud.render(text, True, (0, 0, 0, 90))
-        fg = font_hud.render(text, True, (255, 255, 255, 110))
+        shadow = font_hud.render(text, True, (0, 0, 0))
+        shadow.set_alpha(90)
+        fg = font_hud.render(text, True, (255, 255, 255))
+        fg.set_alpha(110)
         x, y = 16, h - 18
         surface.blit(shadow, (x + 1, y + 1))
         surface.blit(fg, (x, y))

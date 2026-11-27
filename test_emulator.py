@@ -285,11 +285,12 @@ def main() -> None:
 
             if norm_coords is not None:
                 nx, ny = norm_coords
+                base_rate = float(getattr(getattr(game, "config_mgr", None), "config", None).EMULATOR_RATE_MM_S if hasattr(game, "config_mgr") else 55.0)
                 if is_layers_mode:
                     # En Modo 2 (Capas): mostrar el cursor del pincel y esculpir en el mapa continuo
                     game.brush_cursor = (nx, ny, brush_radius_norm, active_btn)
                     if left_down or right_down:
-                        delta_mm = 75.0 * dt
+                        delta_mm = (base_rate * 1.35) * dt
                         input_port.apply_brush(nx, ny, brush_radius_norm, +delta_mm if left_down else -delta_mm)
                 else:
                     # En Modo 1 (Cuadrículas): funcionamiento clásico aislado por cuadrante
@@ -299,7 +300,7 @@ def main() -> None:
                         c = min(cols - 1, max(0, int(nx * cols)))
                         r = min(rows - 1, max(0, int(ny * rows)))
                         target_idx = int(r * cols + c)
-                        delta_mm = 55.0 * dt
+                        delta_mm = base_rate * dt
                         input_port.modify_cell(target_idx, +delta_mm if left_down else -delta_mm)
             else:
                 if hasattr(game, "brush_cursor"):

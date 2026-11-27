@@ -156,9 +156,23 @@ class ConfigManager:
         """
         if not filename.endswith(".env"):
             filename += ".env"
-        path = os.path.join(self.configs_dir, filename)
-        if not os.path.exists(path):
-            return False
+        if os.path.isfile(filename):
+            path = os.path.abspath(filename)
+            active_name = os.path.basename(path)
+        else:
+            candidate = os.path.join(self.configs_dir, filename)
+            if os.path.isfile(candidate):
+                path = candidate
+                active_name = filename
+            else:
+                base = os.path.basename(filename)
+                fallback = os.path.join(self.configs_dir, base)
+                if os.path.isfile(fallback):
+                    path = fallback
+                    active_name = base
+                else:
+                    print(f"[ConfigManager] Advertencia: No se encontró el perfil '{filename}' en '{self.configs_dir}'.")
+                    return False
 
         new_cfg = GameConfig()
         field_types = {f.name: f.type for f in fields(GameConfig)}
@@ -184,7 +198,7 @@ class ConfigManager:
                         pass
 
         self.config = new_cfg
-        self.active_file = filename
+        self.active_file = active_name
         return True
 
     def save_env(self, filename: str | None = None) -> str:

@@ -165,6 +165,8 @@ class LayeredQuadrantTherapyGame(QuadrantTherapyGame, LayeredRendererMixin):
 
         # --- MODO 2: CAPAS RASTERIZADAS (NIVELES ESPECIALES) ---
         if special_phase in ("BOSS_SHAPE", "WINDING_PATH"):
+            if not hasattr(self.provider, "bind_sand_map") and not hasattr(self.provider, "sync_to_sand_map"):
+                cols, rows = 16, 12
             extra_mm = max(0, round_num - 1) * cfg.THRESHOLD_STEP_PER_ROUND_MM
             base_elev = cfg.ELEVATE_THRESHOLD_MM + extra_mm
             base_dig = cfg.DIG_THRESHOLD_MM - extra_mm
@@ -452,8 +454,11 @@ class LayeredQuadrantTherapyGame(QuadrantTherapyGame, LayeredRendererMixin):
         self.last_update_time = now
         cfg = self.config_mgr.config
 
-        # Si el proveedor de entrada es de red OSC (sin pincel local), interpolar al mapa continuo
-        if not hasattr(self.provider, "bind_sand_map"):
+        # Si el proveedor es SandboxTCPBridge, sincronizar directamente la matriz nativa 160x120;
+        # si es un adaptador OSC discreto, usar grilla densa e interpolación con detección de cambios.
+        if hasattr(self.provider, "sync_to_sand_map"):
+            self.provider.sync_to_sand_map(self.sand_map)
+        elif not hasattr(self.provider, "bind_sand_map"):
             heights = self.provider.get_heights()
             if heights:
                 self.sand_map.sync_from_coarse_heights(heights, self.cols, self.rows)
@@ -462,18 +467,22 @@ class LayeredQuadrantTherapyGame(QuadrantTherapyGame, LayeredRendererMixin):
             tol = max(cfg.FLAT_TOLERANCE_MM, self.active_sand_tolerance_mm)
             if self.sand_map.is_flat(tolerance_mm=tol):
                 self._start_active_phase()
+                self._layer_first_react_sec = None
 
         elif self.state == self.STATE_ROUND_ACTIVE:
             self.time_left -= elapsed
             timer_ratio = max(0.0, self.time_left / max(0.1, self.time_limit))
             self.bridge.send_hud_timer(timer_ratio, alpha=cfg.PIE_TIMER_OPACITY)
 
-            layer_results, _, all_layers_reached = self.evaluate_all_layers()
+            layer_results, global_prog, all_layers_reached = self.evaluate_all_layers()
+            if getattr(self, "_layer_first_react_sec", None) is None and global_prog >= 0.08:
+                self._layer_first_react_sec = max(0.0, self.time_limit - self.time_left)
 
             if all_layers_reached:
                 self.hold_elapsed += elapsed
                 if self.hold_elapsed >= cfg.HOLD_TIME_SEC:
                     time_taken = self.time_limit - self.time_left
+                    react_sec = getattr(self, "_layer_first_react_sec", None) or min(time_taken, 0.5)
                     points = int((100 + (max(0.0, self.time_left) * 20)) * max(1, len(layer_results)))
                     self.score += points
                     self.round_win_time = now
@@ -490,6 +499,8 @@ class LayeredQuadrantTherapyGame(QuadrantTherapyGame, LayeredRendererMixin):
                             time_taken_sec=time_taken,
                             success=True,
                             score_awarded=points // max(1, len(layer_results)),
+                            reaction_time_sec=round(react_sec, 3),
+                            is_bilateral_cell=False,
                         ))
                     self.bridge.send_hud_stats(self.round_number, self.score)
                     return
@@ -498,6 +509,7 @@ class LayeredQuadrantTherapyGame(QuadrantTherapyGame, LayeredRendererMixin):
 
             if self.time_left <= 0:
                 self.state = self.STATE_GAME_OVER
+                react_sec = getattr(self, "_layer_first_react_sec", None) or 0.0
                 for idx_l, res in enumerate(layer_results):
                     self.metrics.record_round(RoundMetric(
                         round_number=self.round_number,
@@ -509,6 +521,8 @@ class LayeredQuadrantTherapyGame(QuadrantTherapyGame, LayeredRendererMixin):
                         time_taken_sec=self.time_limit,
                         success=False,
                         score_awarded=0,
+                        reaction_time_sec=round(react_sec, 3),
+                        is_bilateral_cell=False,
                     ))
                 self.metrics.export_session()
                 self.bridge.send_hud_timer(0.0)
@@ -701,15 +715,22 @@ class LayeredQuadrantTherapyGame(QuadrantTherapyGame, LayeredRendererMixin):
 
     def _render_seed_watermark(self, surface: pygame.Surface) -> None:
         """
-        Dibuja una marca de agua discreta y translúcida con la semilla activa y el modo.
-
-        Args:
-            surface (pygame.Surface): Superficie donde proyectar la marca de agua.
+        Dibuja una marca de agua discreta y translúcida con la semilla activa y el modo,
+        cacheando la superficie renderizada para cero costo por frame.
         """
+        from .game import get_cached_font
+
         w, h = surface.get_size()
-        font = pygame.font.SysFont("DejaVu Sans Mono", max(12, int(h * 0.020)), bold=True)
+        f_size = max(12, int(h * 0.020))
         mode_str = "MODO: CAPAS" if self.render_mode == self.RENDER_MODE_LAYERS else f"MODO: GRILLA {self.cols}x{self.rows}"
         txt = f"SEMILLA: {self.seed.seed_str} | {mode_str}"
-        fg = font.render(txt, True, (255, 255, 255))
-        fg.set_alpha(120)
+        cache_key = (f_size, txt)
+        cached_wm = getattr(self, "_cached_wm_entry", None)
+        if cached_wm is None or cached_wm[0] != cache_key:
+            font = get_cached_font("DejaVu Sans Mono", f_size, bold=True)
+            fg = font.render(txt, True, (255, 255, 255))
+            fg.set_alpha(120)
+            cached_wm = (cache_key, fg)
+            self._cached_wm_entry = cached_wm
+        fg = cached_wm[1]
         surface.blit(fg, (w // 2 - fg.get_width() // 2, h - fg.get_height() - 8))

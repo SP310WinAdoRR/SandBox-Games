@@ -4,11 +4,11 @@ Módulo del Motor para Capas, Máscaras y Lectura Rasterizada ('core.layers').
 Proporciona el Modo de Renderizado y Evaluación Continua del motor en Python,
 desacoplado del análisis discreto por cuadrantes:
   1. 'ContinuousSandMap': Mapa topográfico continuo 2D de elevación de arena en milímetros (mm),
-     con soporte para deformación suave mediante pincel radial (simulando ángulo de talud)
-     e interpolación bilineal desde matrices de sensores externos.
+     acelerado mediante tabla de color LUT 256x4 en C nativo (NumPy), banderas dirty separadas
+     para evaluación lógica vs. relieve visual, y reutilización de superficies escaladas sin malloc por frame.
   2. 'RasterMaskLayer': Capa espacial delimitada por una máscara binaria 2D ('pygame.mask.Mask'),
-     con soporte para sustracción booleana de capas superpuestas (A \\ B) y cuantificación
-     directa de altura media, cobertura superficial y progreso volumétrico efectivo.
+     con extracción vectorizada de coordenadas activas, sustracción booleana (A \\ B) y recorte
+     longitudinal para tramos de caminos continuos.
   3. 'LayerEvaluationResult': Objeto de transferencia de datos (DTO) inmutable con las métricas
      cuantitativas de cada capa evaluada.
 """
@@ -24,21 +24,6 @@ import numpy as np
 class LayerEvaluationResult:
     """
     Resultado cuantitativo de la evaluación de una capa rasterizada sobre el mapa continuo de arena.
-
-    Attributes:
-        layer_id (str): Identificador único de la capa (ej. 'CAPA_EXT', 'CAPA_INT', 'TRAMO_1').
-        name (str): Nombre descriptivo para la interfaz clínica.
-        action (str): Acción terapéutica requerida ('ELEVATE' para acumular, 'DIG' para excavar).
-        threshold_mm (float): Meta de elevación en milímetros (+ para elevar, - para excavar).
-        tolerance_pct (float): Tolerancia física volumétrica permitida (0.15 a 0.40).
-        pixel_area (int): Total de píxeles activos pertenecientes a la máscara de la capa.
-        mean_height_mm (float): Altura promedio real de la arena dentro de la máscara (mm).
-        coverage_ratio (float): Proporción de píxeles que alcanzaron el umbral (0.0 a 1.0).
-        raw_progress (float): Progreso bruto ponderado antes de compensar por tolerancia.
-        progress (float): Progreso efectivo normalizado [0.0 a 1.0] considerando la tolerancia del talud.
-        reached (bool): True si la capa superó el criterio de aceptación terapéutico.
-        centroid_uv (tuple[float, float]): Coordenadas normalizadas (u, v) del centroide de la capa.
-        color_rgb (tuple[int, int, int]): Color cromático representativo de la capa.
     """
     layer_id: str
     name: str
@@ -55,33 +40,84 @@ class LayerEvaluationResult:
     color_rgb: tuple[int, int, int]
 
 
+_RELIEF_LUT_CACHE: dict[int, np.ndarray] = {}
+
+
+def _get_relief_lut(flat_tolerance_mm: float) -> np.ndarray:
+    """
+    Construye (una sola vez por umbral cuantizado) una tabla Lookup 256x4 uint8 RGBA
+    que mapea alturas [-80 mm .. +120 mm] directamente a colores de relieve translúcido.
+    """
+    tol = max(1.5, float(flat_tolerance_mm) * 0.45)
+    key = int(round(tol * 20.0))
+    cached = _RELIEF_LUT_CACHE.get(key)
+    if cached is not None:
+        return cached
+
+    lut = np.zeros((256, 4), dtype=np.uint8)
+    # Índices 0..255 representan alturas desde -80.0 mm hasta +120.0 mm
+    heights = -80.0 + (np.arange(256, dtype=np.float32) * (200.0 / 255.0))
+
+    elev_mask = heights > tol
+    if np.any(elev_mask):
+        val = np.clip((heights[elev_mask] - tol) / 36.0, 0.0, 1.0)
+        lut[elev_mask, 0] = 255
+        lut[elev_mask, 1] = (185.0 + 60.0 * val).astype(np.uint8)
+        lut[elev_mask, 2] = (65.0 + 45.0 * val).astype(np.uint8)
+        lut[elev_mask, 3] = (30.0 + 125.0 * val).astype(np.uint8)
+
+    dig_mask = heights < -tol
+    if np.any(dig_mask):
+        val = np.clip((np.abs(heights[dig_mask]) - tol) / 32.0, 0.0, 1.0)
+        lut[dig_mask, 0] = (40.0 + 50.0 * val).astype(np.uint8)
+        lut[dig_mask, 1] = 245
+        lut[dig_mask, 2] = (155.0 + 70.0 * val).astype(np.uint8)
+        lut[dig_mask, 3] = (30.0 + 125.0 * val).astype(np.uint8)
+
+    _RELIEF_LUT_CACHE[key] = lut
+    return lut
+
 
 class ContinuousSandMap:
     """
     Matriz topográfica continua bidimensional de elevación de arena en milímetros (mm).
-
-    A diferencia de la cuadrícula discreta de celdas, este buffer modela una superficie
-    continua de resolución (width x height) acelerada con NumPy en C nativo que permite:
-      - Esculpido interactivo vectorizado mediante un pincel radial ('apply_brush').
-      - Lectura directa por siluetas arbitrarias y máscaras rasterizadas ('RasterMaskLayer').
-      - Generación vectorizada ultrarrápida de texturas RGBA y caché de escalado.
     """
 
     def __init__(self, width: int = 160, height: int = 120):
-        """
-        Inicializa la matriz continua de elevación con valores iniciales en 0.0 mm.
-
-        Args:
-            width (int): Resolución horizontal de la matriz de muestreo (mínimo 16).
-            height (int): Resolución vertical de la matriz de muestreo (mínimo 12).
-        """
         self.width = max(16, int(width))
         self.height = max(12, int(height))
-        # Array NumPy 2D contiguo en memoria C (float32)
         self.np_grid: np.ndarray = np.zeros((self.height, self.width), dtype=np.float32)
-        self._dirty_surface = True
+
+        # Banderas separadas para evitar que evaluar capas o renderizar limpie la bandera del otro
+        self._dirty_eval: bool = True
+        self._dirty_relief: bool = True
+
         self._cached_relief_small: pygame.Surface | None = None
         self._cached_scaled_surfaces: dict[tuple[int, int], pygame.Surface] = {}
+        self._scaled_valid_sizes: set[tuple[int, int]] = set()
+        self._last_coarse_arr: np.ndarray | None = None
+        self._interp_cache: dict[
+            tuple[int, int],
+            tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray],
+        ] = {}
+
+    def mark_dirty(self) -> None:
+        """Marca el mapa como modificado tanto para evaluación de capas como para relieve visual."""
+        self._dirty_eval = True
+        self._dirty_relief = True
+        self._scaled_valid_sizes.clear()
+
+    @property
+    def _dirty_surface(self) -> bool:
+        return self._dirty_relief or self._dirty_eval
+
+    @_dirty_surface.setter
+    def _dirty_surface(self, val: bool) -> None:
+        flag = bool(val)
+        self._dirty_eval = flag
+        self._dirty_relief = flag
+        if flag:
+            self._scaled_valid_sizes.clear()
 
     @property
     def grid(self) -> np.ndarray:
@@ -91,27 +127,16 @@ class ContinuousSandMap:
     @grid.setter
     def grid(self, val: object) -> None:
         self.np_grid = np.array(val, dtype=np.float32)
-        self._dirty_surface = True
+        self.mark_dirty()
 
     def reset(self) -> None:
-        """
-        Restablece la elevación de toda la superficie continua a nivel plano (0.0 mm).
-        """
+        """Restablece la elevación de toda la superficie continua a nivel plano (0.0 mm)."""
         self.np_grid.fill(0.0)
-        self._dirty_surface = True
-        self._cached_scaled_surfaces.clear()
+        self._last_coarse_arr = None
+        self.mark_dirty()
 
     def is_flat(self, tolerance_mm: float = 7.0) -> bool:
-        """
-        Determina si toda la superficie continua se encuentra dentro de la tolerancia de nivelación.
-        Calculado en C nativo con NumPy.
-
-        Args:
-            tolerance_mm (float): Margen máximo admisible de desviación respecto a 0.0 mm.
-
-        Returns:
-            bool: True si ninguna celda continua excede 'tolerance_mm'; False en caso contrario.
-        """
+        """Determina si toda la superficie continua se encuentra dentro de la tolerancia de nivelación."""
         tol = abs(float(tolerance_mm))
         return bool(np.all(np.abs(self.np_grid) <= tol))
 
@@ -124,18 +149,7 @@ class ContinuousSandMap:
         min_mm: float = -80.0,
         max_mm: float = 120.0,
     ) -> None:
-        """
-        Modifica la topografía de la arena aplicando un pincel circular continuo vectorizado en NumPy.
-        Calcula el decaimiento de campana de talud simultáneamente en bloque en C nativo.
-
-        Args:
-            norm_x (float): Posición horizontal normalizada del centro del pincel [0.0, 1.0].
-            norm_y (float): Posición vertical normalizada del centro del pincel [0.0, 1.0].
-            norm_radius (float): Radio normalizado del pincel relativo al ancho del mapa.
-            delta_mm (float): Magnitud de elevación (+mm para acumular, -mm para excavar).
-            min_mm (float): Límite inferior de excavación física admisible en mm.
-            max_mm (float): Límite superior de acumulación física admisible en mm.
-        """
+        """Modifica la topografía aplicando un pincel circular continuo vectorizado en float32."""
         cx = norm_x * self.width
         cy = norm_y * self.height
         rx = max(2.0, norm_radius * self.width)
@@ -149,57 +163,66 @@ class ContinuousSandMap:
         if x0 >= x1 or y0 >= y1:
             return
 
-        ys = (np.arange(y0, y1, dtype=np.float32) + 0.5 - cy) / ry
-        xs = (np.arange(x0, x1, dtype=np.float32) + 0.5 - cx) / rx
+        ys = (np.arange(y0, y1, dtype=np.float32) + np.float32(0.5 - cy)) / np.float32(ry)
+        xs = (np.arange(x0, x1, dtype=np.float32) + np.float32(0.5 - cx)) / np.float32(rx)
         d2 = (ys[:, None] ** 2) + (xs[None, :] ** 2)
 
         inside_mask = d2 <= 1.0
         if np.any(inside_mask):
             d2_inside = d2[inside_mask]
-            falloff = np.maximum(0.15, (1.0 - d2_inside) ** 0.75)
+            falloff = np.maximum(np.float32(0.15), (np.float32(1.0) - d2_inside) ** np.float32(0.75))
             patch = self.np_grid[y0:y1, x0:x1]
             patch[inside_mask] = np.clip(
-                patch[inside_mask] + (delta_mm * falloff),
-                min_mm,
-                max_mm,
+                patch[inside_mask] + (np.float32(delta_mm) * falloff),
+                np.float32(min_mm),
+                np.float32(max_mm),
             )
-            self._dirty_surface = True
+            self.mark_dirty()
 
     def fill_mask(self, mask: pygame.mask.Mask, value_mm: float) -> None:
-        """
-        Asigna un valor uniforme de elevación a todos los píxeles activos dentro de una máscara binaria.
-        """
+        """Asigna un valor uniforme de elevación a todos los píxeles activos dentro de una máscara binaria."""
         mw, mh = mask.get_size()
         if (mw, mh) != (self.width, self.height):
             mask = mask.scale((self.width, self.height))
 
-        # Convertir máscara de Pygame a array booleano de NumPy
         mask_surf = mask.to_surface(setcolor=(255, 255, 255, 255), unsetcolor=(0, 0, 0, 0))
-        mask_arr = pygame.surfarray.array2d(mask_surf) != 0  # shape (W, H)
-        self.np_grid[mask_arr.T] = float(value_mm)
-        self._dirty_surface = True
+        mask_arr = pygame.surfarray.array_alpha(mask_surf) > 0  # shape (W, H)
+        self.np_grid[mask_arr.T] = np.float32(value_mm)
+        self.mark_dirty()
 
-    def sync_from_coarse_heights(self, heights: Sequence[float], cols: int, rows: int) -> None:
+    def sync_from_coarse_heights(self, heights: Sequence[float] | np.ndarray, cols: int, rows: int) -> None:
         """
-        Interpola bilinealmente una matriz discreta de sensor (cols x rows) hacia el mapa continuo 2D.
-        Permite evaluar figuras y caminos continuos cuando los datos provienen de una cuadrícula de red.
+        Interpola bilinealmente una matriz discreta (cols x rows) hacia el mapa continuo 2D en float32,
+        omitiendo recálculos e invalidaciones de caché si los valores no cambiaron.
         """
-        if not heights or cols <= 0 or rows <= 0 or len(heights) < cols * rows:
+        if cols <= 0 or rows <= 0 or len(heights) < cols * rows:
             return
 
-        h_arr = np.array(heights[: cols * rows], dtype=np.float32).reshape((rows, cols))
-        y_coords = np.linspace(0, rows - 1, self.height)
-        x_coords = np.linspace(0, cols - 1, self.width)
+        h_arr = np.asarray(heights[: cols * rows], dtype=np.float32).reshape((rows, cols))
+        if (
+            self._last_coarse_arr is not None
+            and self._last_coarse_arr.shape == h_arr.shape
+            and np.allclose(h_arr, self._last_coarse_arr, atol=0.05)
+        ):
+            return
 
-        # Interpolación rápida con NumPy
-        r0 = np.clip(np.floor(y_coords).astype(int), 0, rows - 1)
-        r1 = np.clip(r0 + 1, 0, rows - 1)
-        ty = (y_coords - r0)[:, None]
+        self._last_coarse_arr = h_arr.copy()
 
-        c0 = np.clip(np.floor(x_coords).astype(int), 0, cols - 1)
-        c1 = np.clip(c0 + 1, 0, cols - 1)
-        tx = (x_coords - c0)[None, :]
+        key = (cols, rows)
+        weights = self._interp_cache.get(key)
+        if weights is None:
+            y_coords = np.linspace(0, max(0, rows - 1), self.height, dtype=np.float32)
+            x_coords = np.linspace(0, max(0, cols - 1), self.width, dtype=np.float32)
+            r0 = np.clip(np.floor(y_coords).astype(np.int32), 0, rows - 1)
+            r1 = np.clip(r0 + 1, 0, rows - 1)
+            ty = (y_coords - r0)[:, None].astype(np.float32)
+            c0 = np.clip(np.floor(x_coords).astype(np.int32), 0, cols - 1)
+            c1 = np.clip(c0 + 1, 0, cols - 1)
+            tx = (x_coords - c0)[None, :].astype(np.float32)
+            weights = (r0, r1, ty, c0, c1, tx)
+            self._interp_cache[key] = weights
 
+        r0, r1, ty, c0, c1, tx = weights
         h00 = h_arr[r0[:, None], c0[None, :]]
         h10 = h_arr[r0[:, None], c1[None, :]]
         h01 = h_arr[r1[:, None], c0[None, :]]
@@ -208,68 +231,99 @@ class ContinuousSandMap:
         top = h00 + (h10 - h00) * tx
         bot = h01 + (h11 - h01) * tx
         self.np_grid[:] = top + (bot - top) * ty
-        self._dirty_surface = True
+        self.mark_dirty()
 
     def render_relief_overlay(self, target_size: tuple[int, int], flat_tolerance_mm: float = 5.0) -> pygame.Surface:
         """
-        Genera una superficie RGBA translúcida continua vectorizada al 100% con NumPy en C nativo
-        y memoria intermedia en caché dirty.
-
-        Args:
-            target_size (tuple[int, int]): Dimensiones (ancho, alto) de la superficie resultante.
-            flat_tolerance_mm (float): Umbral por debajo del cual no se aplica tinte de color.
-
-        Returns:
-            pygame.Surface: Superficie con canal alfa escalada al tamaño destino.
+        Genera la superficie RGBA translúcida de relieve usando una tabla LUT 256x4 en < 0.05 ms
+        y reutilizando buffers escalados sin realocar memoria ni ejecutar smoothscale pesado por frame.
         """
-        if not self._dirty_surface and target_size in self._cached_scaled_surfaces:
+        if not self._dirty_relief and target_size in self._scaled_valid_sizes:
             return self._cached_scaled_surfaces[target_size]
 
-        if self._dirty_surface or self._cached_relief_small is None:
-            tol = max(1.5, float(flat_tolerance_mm) * 0.45)
-            rgba = np.zeros((self.height, self.width, 4), dtype=np.uint8)
-
-            elev_mask = self.np_grid > tol
-            dig_mask = self.np_grid < -tol
-
-            if np.any(elev_mask):
-                val = np.clip((self.np_grid[elev_mask] - tol) / 36.0, 0.0, 1.0)
-                rgba[elev_mask, 0] = 255
-                rgba[elev_mask, 1] = (185 + 60 * val).astype(np.uint8)
-                rgba[elev_mask, 2] = (65 + 45 * val).astype(np.uint8)
-                rgba[elev_mask, 3] = (30 + 125 * val).astype(np.uint8)
-
-            if np.any(dig_mask):
-                val = np.clip((np.abs(self.np_grid[dig_mask]) - tol) / 32.0, 0.0, 1.0)
-                rgba[dig_mask, 0] = (40 + 50 * val).astype(np.uint8)
-                rgba[dig_mask, 1] = 245
-                rgba[dig_mask, 2] = (155 + 70 * val).astype(np.uint8)
-                rgba[dig_mask, 3] = (30 + 125 * val).astype(np.uint8)
-
-            self._cached_relief_small = pygame.image.frombuffer(
-                rgba.tobytes(), (self.width, self.height), "RGBA"
+        if self._dirty_relief or self._cached_relief_small is None:
+            lut = _get_relief_lut(flat_tolerance_mm)
+            idx = np.clip(
+                ((self.np_grid + np.float32(80.0)) * np.float32(255.0 / 200.0)).astype(np.int32),
+                0,
+                255,
             )
-            self._cached_scaled_surfaces.clear()
-            self._dirty_surface = False
+            rgba = lut[idx]  # (H, W, 4) uint8 C-contiguous
+
+            if self._cached_relief_small is None or self._cached_relief_small.get_size() != (self.width, self.height):
+                self._cached_relief_small = pygame.Surface((self.width, self.height), pygame.SRCALPHA)
+
+            # Escritura directa en memoria SDL sin allocar nueva Surface
+            rgb_view = pygame.surfarray.pixels3d(self._cached_relief_small)
+            alpha_view = pygame.surfarray.pixels_alpha(self._cached_relief_small)
+            rgba_wh = rgba.swapaxes(0, 1)
+            rgb_view[:] = rgba_wh[:, :, :3]
+            alpha_view[:] = rgba_wh[:, :, 3]
+            del rgb_view, alpha_view
+
+            # Calcular caja delimitadora activa (alpha > 0) para escalar/mezclar solo el área esculpida
+            active_rows = np.any(rgba[:, :, 3] > 0, axis=1)
+            if np.any(active_rows):
+                active_cols = np.any(rgba[:, :, 3] > 0, axis=0)
+                ry0 = int(np.argmax(active_rows))
+                ry1 = int(self.height - np.argmax(active_rows[::-1]))
+                rx0 = int(np.argmax(active_cols))
+                rx1 = int(self.width - np.argmax(active_cols[::-1]))
+                self._active_relief_bbox: tuple[int, int, int, int] | None = (rx0, ry0, rx1 - rx0, ry1 - ry0)
+            else:
+                self._active_relief_bbox = None
+
+            self._scaled_valid_sizes.clear()
+            self._dirty_relief = False
 
         if target_size == (self.width, self.height):
             return self._cached_relief_small
 
-        if target_size not in self._cached_scaled_surfaces:
-            scaled = pygame.transform.smoothscale(self._cached_relief_small, target_size)
-            self._cached_scaled_surfaces[target_size] = scaled
-            return scaled
+        dest_surf = self._cached_scaled_surfaces.get(target_size)
+        if dest_surf is None:
+            dest_surf = pygame.Surface(target_size, pygame.SRCALPHA)
+            self._cached_scaled_surfaces[target_size] = dest_surf
 
-        return self._cached_scaled_surfaces[target_size]
+        pygame.transform.scale(self._cached_relief_small, target_size, dest_surf)
+        self._scaled_valid_sizes.add(target_size)
+        return dest_surf
+
+    def blit_relief_overlay(self, target_surface: pygame.Surface, flat_tolerance_mm: float = 5.0) -> None:
+        """
+        Escala y proyecta sobre 'target_surface' ÚNICAMENTE el sub-rectángulo con relieve activo,
+        ahorrando hasta 90% de ancho de banda de píxeles SRCALPHA en resoluciones HD/1080p.
+        """
+        if self._dirty_relief or self._cached_relief_small is None:
+            self.render_relief_overlay((self.width, self.height), flat_tolerance_mm=flat_tolerance_mm)
+
+        bbox = getattr(self, "_active_relief_bbox", None)
+        if bbox is None or self._cached_relief_small is None:
+            return
+
+        bx, by, bw, bh = bbox
+        tw, th = target_surface.get_size()
+        dx0 = (bx * tw) // self.width
+        dy0 = (by * th) // self.height
+        dx1 = ((bx + bw) * tw + self.width - 1) // self.width
+        dy1 = ((by + bh) * th + self.height - 1) // self.height
+        dw = max(1, dx1 - dx0)
+        dh = max(1, dy1 - dy0)
+
+        crop_key = (tw, th, bx, by, bw, bh)
+        cached_crop = getattr(self, "_cached_crop_entry", None)
+        if cached_crop is None or cached_crop[0] != crop_key or (tw, th) not in self._scaled_valid_sizes:
+            sub_small = self._cached_relief_small.subsurface((bx, by, bw, bh))
+            scaled_patch = pygame.transform.scale(sub_small, (dw, dh))
+            cached_crop = (crop_key, scaled_patch)
+            self._cached_crop_entry = cached_crop
+            self._scaled_valid_sizes.add((tw, th))
+
+        target_surface.blit(cached_crop[1], (dx0, dy0))
 
 
 class RasterMaskLayer:
     """
-    Capa espacial delimitada por una máscara binaria 2D para evaluación continua.
-
-    Almacena una silueta discreta ('pygame.mask.Mask') escalada a la resolución del mapa
-    continuo y mantiene la lista precalculada de coordenadas activas para optimizar
-    la evaluación matemática a complejidad temporal O(N_activos).
+    Capa espacial delimitada por una máscara binaria 2D para evaluación continua O(N_activos).
     """
 
     def __init__(
@@ -282,18 +336,6 @@ class RasterMaskLayer:
         tolerance_pct: float = 0.25,
         color_rgb: tuple[int, int, int] = (255, 60, 60),
     ):
-        """
-        Inicializa la capa rasterizada y calcula su centroide normalizado.
-
-        Args:
-            layer_id (str): Identificador técnico de la capa.
-            name (str): Etiqueta descriptiva para telemetría.
-            mask (pygame.mask.Mask): Máscara binaria que define el dominio de la capa.
-            action (str): Gesto terapéutico requerido ('ELEVATE' o 'DIG').
-            threshold_mm (float): Altura o profundidad meta en milímetros.
-            tolerance_pct (float): Factor de tolerancia volumétrica admisible.
-            color_rgb (tuple[int, int, int]): Color representativo en la interfaz.
-        """
         self.layer_id = layer_id
         self.name = name
         self.mask = mask
@@ -306,28 +348,24 @@ class RasterMaskLayer:
         self.mask_w = max(1, mw)
         self.mask_h = max(1, mh)
 
-        # Precalcular las coordenadas activas para evaluación rápida sin recorrer toda la matriz
-        self.active_coords: list[tuple[int, int]] = []
-        sum_x = 0.0
-        sum_y = 0.0
-        for y in range(self.mask_h):
-            for x in range(self.mask_w):
-                if self.mask.get_at((x, y)):
-                    self.active_coords.append((x, y))
-                    sum_x += x + 0.5
-                    sum_y += y + 0.5
+        # Extracción vectorizada en C (sustituye 19,200 llamadas a mask.get_at en Python)
+        mask_surf = self.mask.to_surface(setcolor=(255, 255, 255, 255), unsetcolor=(0, 0, 0, 0))
+        alpha_wh = pygame.surfarray.array_alpha(mask_surf) > 0  # shape (W, H)
+        xs_arr, ys_arr = np.nonzero(alpha_wh)
 
-        count = len(self.active_coords)
+        count = int(xs_arr.size)
         if count > 0:
+            self._np_xs = xs_arr.astype(np.int32)
+            self._np_ys = ys_arr.astype(np.int32)
+            self.active_coords: list[tuple[int, int]] = list(zip(self._np_xs.tolist(), self._np_ys.tolist()))
+            mean_x = float(np.mean(self._np_xs) + 0.5) / self.mask_w
+            mean_y = float(np.mean(self._np_ys) + 0.5) / self.mask_h
             self.centroid_uv = (
-                max(0.12, min(0.88, (sum_x / count) / self.mask_w)),
-                max(0.14, min(0.86, (sum_y / count) / self.mask_h)),
+                max(0.10, min(0.90, mean_x)),
+                max(0.14, min(0.86, mean_y)),
             )
-            # Índices precalculados NumPy para evaluación vectorizada ultrarrápida O(1) en C
-            coords_arr = np.array(self.active_coords, dtype=np.int32)
-            self._np_xs = coords_arr[:, 0]
-            self._np_ys = coords_arr[:, 1]
         else:
+            self.active_coords = []
             self.centroid_uv = (0.5, 0.5)
             self._np_xs = np.empty(0, dtype=np.int32)
             self._np_ys = np.empty(0, dtype=np.int32)
@@ -344,24 +382,12 @@ class RasterMaskLayer:
         threshold_mm: float,
         tolerance_pct: float = 0.25,
         subtract_primitives: Sequence[object] = (),
+        x_clip_norm: tuple[float, float] | None = None,
     ) -> "RasterMaskLayer":
         """
-        Fábrica que construye una capa rasterizada dibujando una primitiva geométrica y
-        restando opcionalmente cualquier primitiva interior superpuesta (operación booleana A \\ B).
-
-        Args:
-            layer_id (str): Identificador único de la capa.
-            name (str): Nombre descriptivo de la capa.
-            primitive (object): Primitiva geométrica con método 'render(surface)'.
-            canvas_size (tuple[int, int]): Tamaño del lienzo intermedio de renderizado.
-            raster_size (tuple[int, int]): Tamaño final de la máscara binaria.
-            action (str): Acción requerida ('ELEVATE' o 'DIG').
-            threshold_mm (float): Umbral meta en mm.
-            tolerance_pct (float): Tolerancia admisible (0.15 a 0.40).
-            subtract_primitives (Sequence[object]): Lista de primitivas interiores a sustraer.
-
-        Returns:
-            RasterMaskLayer: Instancia con la máscara resultante escalada.
+        Fábrica que construye una capa rasterizada dibujando una primitiva geométrica,
+        restando opcionalmente primitivas interiores (A \\ B) y recortando opcionalmente
+        un rango longitudinal horizontal 'x_clip_norm' (para tramos de caminos continuos).
         """
         cw, ch = canvas_size
         rw, rh = raster_size
@@ -372,6 +398,16 @@ class RasterMaskLayer:
             primitive.render(surf)
         elif hasattr(primitive, "draw"):
             primitive.draw(surf)
+
+        if x_clip_norm is not None:
+            u0, u1 = max(0.0, float(x_clip_norm[0])), min(1.0, float(x_clip_norm[1]))
+            px0 = int(round(u0 * cw))
+            px1 = int(round(u1 * cw))
+            if px0 > 0:
+                surf.fill((0, 0, 0, 0), pygame.Rect(0, 0, px0, ch))
+            if px1 < cw:
+                surf.fill((0, 0, 0, 0), pygame.Rect(px1, 0, cw - px1, ch))
+
         base_mask = pygame.mask.from_surface(surf, 10)
 
         for sub_p in subtract_primitives:
@@ -384,11 +420,7 @@ class RasterMaskLayer:
             sub_mask = pygame.mask.from_surface(sub_surf, 10)
             base_mask.erase(sub_mask, (0, 0))
 
-        if (cw, ch) != (rw, rh):
-            scaled_mask = base_mask.scale((rw, rh))
-        else:
-            scaled_mask = base_mask
-
+        scaled_mask = base_mask.scale((rw, rh)) if (cw, ch) != (rw, rh) else base_mask
         col = (255, 45, 55) if action == "ELEVATE" else (0, 210, 95)
         return cls(
             layer_id=layer_id,
@@ -401,22 +433,8 @@ class RasterMaskLayer:
         )
 
     def evaluate(self, sand_map: ContinuousSandMap) -> LayerEvaluationResult:
-        """
-        Evalúa cuantitativamente el estado de la arena dentro de la máscara contra la meta terapéutica
-        usando operaciones vectorizadas NumPy en C nativo.
-
-        Calcula:
-          1. Altura media real en milímetros dentro de los píxeles de la máscara.
-          2. Cobertura espacial (porcentaje de píxeles que alcanzaron el objetivo).
-          3. Progreso ponderado considerando la tolerancia del talud natural de la arena.
-
-        Args:
-            sand_map (ContinuousSandMap): Mapa continuo de alturas a evaluar.
-
-        Returns:
-            LayerEvaluationResult: Registro inmutable con las métricas calculadas.
-        """
-        n_pixels = len(self._np_xs)
+        """Evalúa cuantitativamente el estado de la arena dentro de la máscara en C nativo (NumPy)."""
+        n_pixels = int(self._np_xs.size)
         if n_pixels == 0:
             return LayerEvaluationResult(
                 layer_id=self.layer_id,
@@ -446,16 +464,33 @@ class RasterMaskLayer:
             vals = sand_map.np_grid[sy, sx]
 
         mean_h = float(np.mean(vals))
-        p_ratios = np.clip(vals / target_th, 0.0, 1.0)
+        p_ratios = np.clip(vals / np.float32(target_th), np.float32(0.0), np.float32(1.0))
         mean_pixel_prog = float(np.mean(p_ratios))
-        coverage = float(np.mean(p_ratios >= pixel_goal_ratio))
+        coverage = float(np.mean(p_ratios >= np.float32(pixel_goal_ratio)))
         mean_h_prog = max(0.0, min(1.0, mean_h / target_th))
 
-        # Ponderación entre altura media alcanzada (55%) y cobertura de superficie de la máscara (45%)
         raw_prog = max(mean_pixel_prog, 0.55 * mean_h_prog + 0.45 * coverage)
         req_ratio = max(0.55, 1.0 - self.tolerance_pct)
         norm_prog = max(0.0, min(1.0, raw_prog / max(0.1, req_ratio)))
         reached = bool(raw_prog >= req_ratio)
+
+        # Para caminos libres continuos ('CAMINO'), exigir cobertura mínima en los 3 tercios longitudinales
+        # (Inicio, Centro y Final) para evitar que se apruebe esculpiendo solo un extremo.
+        if self.layer_id == "CAMINO" and n_pixels >= 12:
+            x_min = int(self._np_xs.min())
+            x_span = max(3, int(self._np_xs.max()) - x_min + 1)
+            seg_Floor = max(0.45, req_ratio * 0.75)
+            seg_progs: list[float] = []
+            for seg_i in range(3):
+                lo = x_min + (seg_i * x_span) // 3
+                hi = x_min + ((seg_i + 1) * x_span) // 3 + (1 if seg_i == 2 else 0)
+                seg_mask = (self._np_xs >= lo) & (self._np_xs < hi)
+                if np.any(seg_mask):
+                    seg_progs.append(float(np.mean(p_ratios[seg_mask])))
+            if len(seg_progs) == 3:
+                if min(seg_progs) < seg_Floor:
+                    reached = False
+                    norm_prog = min(norm_prog, 0.94)
 
         return LayerEvaluationResult(
             layer_id=self.layer_id,

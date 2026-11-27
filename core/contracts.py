@@ -181,6 +181,13 @@ class IProjectionOutputPort(ABC):
         """
         pass
 
+    def send_projection_frame(self, surface: pygame.Surface) -> None:
+        """
+        Transmite un fotograma rasterizado completo (caja negra RGBA/RGB) hacia el motor externo.
+        Por defecto es no-op en adaptadores discretos (OSC); implementado en 'SandboxTCPBridge'.
+        """
+        return None
+
 
 class ISandboxGame(ABC):
     """
