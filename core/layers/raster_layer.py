@@ -17,6 +17,7 @@ from dataclasses import dataclass
 import math
 from typing import Sequence
 import pygame
+import numpy as np
 
 
 @dataclass(frozen=True)
@@ -53,8 +54,6 @@ class LayerEvaluationResult:
     centroid_uv: tuple[float, float]
     color_rgb: tuple[int, int, int]
 
-
-import numpy as np
 
 
 class ContinuousSandMap:
