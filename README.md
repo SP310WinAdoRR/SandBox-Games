@@ -211,6 +211,8 @@ El emulador interactivo usa el ratón y su propia ventana de proyección. Para c
 
 ## ✅ Validación y Pruebas
 
+Las carpetas `tests/` y `tools/` forman parte del entorno de desarrollo. La distribución USB incluye el ejecutable y el código que requiere el juego.
+
 Para ejecutar la batería completa de pruebas unitarias y verificar la integridad matemática y funcional del sistema:
 
 ```bash

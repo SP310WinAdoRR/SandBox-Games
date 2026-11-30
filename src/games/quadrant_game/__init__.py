@@ -11,7 +11,6 @@ from core.procedural_seed import GenerativeSeed
 from .config_manager import ConfigManager
 from .game import QuadrantTherapyGame
 from .layered_game import LayeredQuadrantTherapyGame
-from .procedural_generator import ProceduralShapeGenerator
 from .shape_factory import (
     CompositeTherapeuticShape,
     TherapeuticShapeFactory,
@@ -55,7 +54,6 @@ __all__ = [
     "QuadrantTherapyGame",
     "LayeredQuadrantTherapyGame",
     "ConfigManager",
-    "ProceduralShapeGenerator",
     "CompositeTherapeuticShape",
     "TherapeuticShapeFactory",
     "TherapeuticPathFactory",
