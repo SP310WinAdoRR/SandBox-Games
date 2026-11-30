@@ -634,7 +634,6 @@ class LayeredQuadrantTherapyGame(QuadrantTherapyGame, LayeredRendererMixin):
 
         self.render_layered_projection(
             surface=surface,
-            timer_ratio=timer_ratio,
             is_prepare_flat=(self.state == self.STATE_PREPARE_FLAT),
             is_round_won=(self.state == self.STATE_ROUND_WON),
             is_emulator=is_emulator,

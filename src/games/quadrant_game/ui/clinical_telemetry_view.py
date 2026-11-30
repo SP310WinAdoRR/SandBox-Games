@@ -1,5 +1,5 @@
 """
-Renderizador del Panel de Telemetría Clínica ('core.ui.clinical_telemetry_view').
+Renderizador del Panel de Telemetría Clínica de Rehabilitación por cuadrantes.
 
 Diseñado bajo principios de exergaming clínico (SRRR / COSMIN / Pirovano et al., 2016):
   - Zona 1: Visor Topográfico 2D en Tiempo Real (Cuadrículas o Capas Continuas 160x120)
@@ -25,17 +25,17 @@ import pygame
 class ClinicalTelemetryRenderer:
     """Renderiza el Panel de Telemetría Clínica en vista acoplada o ventana Pop-up."""
 
-    BG_DARK = (13, 18, 26)
-    CARD_BG = (21, 28, 40)
-    CARD_ALT = (26, 35, 50)
-    BORDER = (52, 70, 96)
-    ACCENT_CYAN = (0, 200, 240)
+    BG_DARK = (15, 22, 25)
+    CARD_BG = (25, 36, 39)
+    CARD_ALT = (36, 50, 53)
+    BORDER = (65, 87, 86)
+    ACCENT_CYAN = (143, 229, 190)
     ACCENT_EMERALD = (40, 205, 130)
     ACCENT_AMBER = (245, 185, 65)
     ACCENT_CORAL = (245, 85, 95)
-    TEXT_MAIN = (238, 244, 252)
-    TEXT_SUB = (158, 176, 202)
-    TEXT_MUTED = (112, 130, 156)
+    TEXT_MAIN = (236, 242, 238)
+    TEXT_SUB = (170, 190, 183)
+    TEXT_MUTED = (137, 159, 151)
 
     def render(
         self,
@@ -75,7 +75,7 @@ class ClinicalTelemetryRenderer:
         pygame.draw.rect(surface, self.CARD_BG, hdr_rect, border_radius=8)
         pygame.draw.rect(surface, self.BORDER, hdr_rect, 1, border_radius=8)
 
-        title_txt = "PANEL DE TELEMETRÍA CLÍNICA" + ("  [VENTANA POP-UP]" if is_popup else "")
+        title_txt = "Telemetría clínica"
         t_surf = f_hdr.render(title_txt, True, self.ACCENT_CYAN)
         surface.blit(t_surf, (hdr_rect.x + 12, hdr_rect.centery - t_surf.get_height() // 2))
 

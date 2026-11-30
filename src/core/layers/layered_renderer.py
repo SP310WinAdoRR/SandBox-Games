@@ -114,7 +114,6 @@ class LayeredRendererMixin:
     def render_layered_projection(
         self,
         surface: pygame.Surface,
-        timer_ratio: float,
         is_prepare_flat: bool = False,
         is_round_won: bool = False,
         is_emulator: bool = True,
@@ -123,9 +122,9 @@ class LayeredRendererMixin:
         """Renderiza la vista proyectada continua (Modo 2) sin asignaciones por fotograma."""
         width, height = surface.get_size()
 
-        # 1. Siluetas geométricas estáticas cacheadas + barra dinámica
+        # 1. Siluetas geométricas estáticas cacheadas
         if self.active_composite_shape is not None and hasattr(self.active_composite_shape, "render"):
-            self.active_composite_shape.render(surface, progress_ratio=timer_ratio, draw_hud_bar=True)
+            self.active_composite_shape.render(surface, draw_hud_bar=False)
         else:
             surface.fill((0, 184, 220))
 

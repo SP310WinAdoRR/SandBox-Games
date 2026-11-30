@@ -9,6 +9,8 @@ from __future__ import annotations
 import csv
 import json
 import os
+from pathlib import Path
+import sys
 import time
 from dataclasses import asdict, dataclass, field
 
@@ -52,12 +54,15 @@ class TherapyMetricsManager:
     """
 
     def __init__(self, patient_id: str = "PACIENTE_01", output_dir: str | None = None, seed: str = ""):
-        base_game_dir = os.path.dirname(os.path.abspath(__file__))
+        if getattr(sys, "frozen", False):
+            default_records_dir = Path(sys.executable).resolve().parent / "records"
+        else:
+            default_records_dir = Path(__file__).resolve().parents[3] / "dist" / "records"
         self.patient_id = patient_id
         self.output_dir = (
             output_dir
             or os.environ.get("SANDBOX_GAMES_RECORDS_DIR")
-            or os.path.join(base_game_dir, "records")
+            or str(default_records_dir)
         )
         os.makedirs(self.output_dir, exist_ok=True)
         self.session = SessionData(

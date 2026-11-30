@@ -3,7 +3,6 @@
 
 [![Python](https://img.shields.io/badge/Python-3.10%2B-blue.svg?logo=python&logoColor=white)](https://www.python.org/)
 [![Pygame-CE](https://img.shields.io/badge/Render-Pygame--CE%202.5%2B-informational?logo=pygame&logoColor=white)](https://pyga.me/)
-[![Protocol](https://img.shields.io/badge/Protocol-OpenSoundControl%20(OSC)-orange.svg)](http://opensoundcontrol.org/)
 [![Tests](https://img.shields.io/badge/Tests-11%2F11%20Passing-brightgreen.svg)]()
 [![License](https://img.shields.io/badge/License-Academic%20%2F%20Research-lightgrey.svg)]()
 
@@ -42,33 +41,14 @@
 
 ## 🏗️ Arquitectura del Sistema
 
-El flujo de comunicación desacopla el procesamiento físico de la lógica del videojuego mediante datagramas **OSC (Open Sound Control)** sobre **UDP**:
+Magic Sand captura la superficie y proyecta las imágenes. Por defecto, ambos programas se conectan por TCP en el puerto 7000 mediante el protocolo binario `MSND` v1.
 
+```text
+Kinect → motor C++ → matriz de elevación → SandBox Games
+Proyector ← motor C++ ← imagen RGB/RGBA ← SandBox Games
 ```
- ┌─────────────────────────────────────────────────────────┐
- │               Caja de Arena AR (Hardware)               │
- │       [ Sensor Kinect ]          [ Proyector Cenital ]  │
- └──────────────┬───────────────────────────▲──────────────┘
-                │ Profundidad               │ Proyección
-                ▼                           │
- ┌─────────────────────────────┐ ┌──────────┴──────────────┐
- │     Motor C++ de Captura    │ │   Comandos de Proyección│
- │   (Magic-Sand-Unlimited)    │ │      (/render/...)      │
- └──────────────┬──────────────┘ └──────────▲──────────────┘
-                │ UDP :7000                 │ UDP :7001
-                ▼ (/sandbox/grid)           │
- ┌──────────────────────────────────────────┴──────────────┐
- │             SandBox Games (Python Core)                 │
- │  ┌───────────────────────┐   ┌───────────────────────┐  │
- │  │  OSCSandInputAdapter  │   │OSCProjectionOutputPort│  │
- │  └───────────┬───────────┘   └───────────▲───────────┘  │
- │              ▼                           │              │
- │  ┌───────────────────────────────────────┴───────────┐  │
- │  │        LayeredQuadrantTherapyGame (Black-box)     │  │
- │  │   • Modo 1: Cuadrículas   • Modo 2: Capas Raster  │  │
- │  └───────────────────────────────────────────────────┘  │
- └─────────────────────────────────────────────────────────┘
-```
+
+Python procesa las alturas, evalúa la ronda y renderiza la imagen. El cliente TCP recibe por defecto una rejilla de 160 × 120 en décimas de milímetro y devuelve el fotograma comprimido. OSC/UDP sigue disponible mediante `--protocol osc`.
 
 ---
 
@@ -125,35 +105,39 @@ pip install -r requirements.txt
 
 ## 🚀 Guía de Ejecución
 
+`./.venv/bin/python main.py` abre la biblioteca. Selecciona Rehabilitación por cuadrantes para configurar la sesión y ver su telemetría. Con `--game quadrant_game` puedes entrar directamente al juego.
+
 ### 1. Modo Emulador (Desarrollo Local)
 *Permite ejecutar, depurar y jugar la suite completa con dos ventanas (Inspector de Telemetría + Proyección Simulada) mediante el ratón y pincel radial, sin requerir hardware físico:*
 
 ```bash
-./.venv/bin/python test_emulator.py --seed 777
+./.venv/bin/python tools/test_emulator.py --seed 777
 ```
 
 **Opciones útiles:**
 ```bash
 # Iniciar directamente en nivel especial de figura concéntrica:
-./.venv/bin/python test_emulator.py --special BOSS_SHAPE
+./.venv/bin/python tools/test_emulator.py --special BOSS_SHAPE
 
 # Iniciar directamente en nivel especial de camino trazable:
-./.venv/bin/python test_emulator.py --special WINDING_PATH
+./.venv/bin/python tools/test_emulator.py --special WINDING_PATH
 
 # Cambiar el paciente y perfil de dificultad:
-./.venv/bin/python test_emulator.py --patient PACIENTE_02 --env configs/alta_exigencia.env
+./.venv/bin/python tools/test_emulator.py --patient PACIENTE_02 --env configs/alta_exigencia.env
 ```
 
 ---
 
 ### 2. Modo Producción con Hardware AR
-*Conecta el juego con el proyector físico y el motor C++ Magic Sand mediante sockets OSC/UDP:*
+*Conecta el juego con el proyector físico y el motor C++ Magic Sand mediante el puente TCP del motor:*
 
 ```bash
-./.venv/bin/python main.py --host 127.0.0.1 --rx-port 7000 --tx-port 7001 --seed 777
+./.venv/bin/python main.py --game quadrant_game --protocol tcp --host 127.0.0.1 --port 7000 --seed 777 --no-local-proj-window
 ```
 
-**Parámetros CLI de `main.py`:**
+Abre el puente TCP en el motor C++ antes de iniciar el juego. En TCP, Magic Sand controla el proyector. Puedes habilitar una vista de Python con `--local-proj-window`.
+
+**Parámetros CLI de `main.py`**
 | Parámetro | Tipo | Por Defecto | Descripción |
 | :--- | :---: | :---: | :--- |
 | `--game` | `str` | `quadrant_game` | Nombre del paquete dentro de `games/`. |
@@ -162,8 +146,9 @@ pip install -r requirements.txt
 | `--seed` | `str/int` | `None` (Aleatoria) | Semilla generativa procedural para niveles reproducibles. |
 | `--special` | `str` | `None` | Fuerza inicio en `BOSS_SHAPE` o `WINDING_PATH`. |
 | `--host` | `str` | `127.0.0.1` | Dirección IP del motor Magic Sand C++. |
-| `--rx-port` | `int` | `7000` | Puerto UDP de entrada (lectura de alturas de arena). |
-| `--tx-port` | `int` | `7001` | Puerto UDP de salida (comandos gráficos de proyección). |
+| `--port` | `int` | `7000` | Puerto TCP del motor. |
+| `--rx-port` | `int` | `7000` | Puerto de entrada del modo OSC. |
+| `--tx-port` | `int` | `7001` | Puerto de salida del modo OSC. |
 
 ---
 
@@ -171,11 +156,10 @@ pip install -r requirements.txt
 *Emula el tráfico de red de un sensor Kinect real para pruebas de integración:*
 
 ```bash
-# Prueba automática de conexión bidireccional y resampleo de grilla:
-./.venv/bin/python mock_engine_osc.py --self-test
+./.venv/bin/python tools/mock_engine_tcp.py --self-test
 
-# Simulación interactiva continua con agente autónomo (autopiloto):
-./.venv/bin/python mock_engine_osc.py --autopilot
+# Simulador OSC para el modo de compatibilidad
+./.venv/bin/python tools/mock_engine_osc.py --autopilot
 ```
 
 ---
@@ -200,42 +184,28 @@ pip install -r requirements.txt
 
 ## 📂 Estructura del Repositorio
 
-```
+```text
 SandBox-Games/
-├── main.py                             # Composition Root con comunicación OSC/UDP
-├── test_emulator.py                    # Emulador interactivo con doble ventana y pincel radial
-├── mock_engine_osc.py                  # Simulador de hardware Kinect / motor C++
-├── requirements.txt                    # Dependencias de producción
-│
-├── core/                               # Núcleo desacoplado de infraestructura
-│   ├── contracts.py                    # Interfaces de puertos (ISandInputPort, IProjectionOutputPort)
-│   ├── procedural_seed.py              # GenerativeSeed (SHA-256) y RoundLevelSpec
-│   ├── layers/                         # Subsistema de capas continuas y mapa de arena
-│   │   ├── raster_layer.py             # ContinuousSandMap, RasterMaskLayer y LayerEvaluationResult
-│   │   └── layered_renderer.py         # LayeredRendererMixin (proyección y telemetría por capas)
-│   ├── network/                        # Adaptadores de comunicación en red OSC
-│   │   ├── osc_receiver.py             # OSCSandInputAdapter (RX :7000 con resampleo bilineal)
-│   │   └── osc_transmitter.py          # OSCProjectionOutputAdapter (TX :7001)
-│   └── runtime/                        # Gestión del bucle de eventos y ventanas SDL
-│       └── pygame_runner.py            # Orquestador desacoplado de pantallas Pygame
-│
-├── games/                              # Catálogo de juegos terapéuticos
-│   └── quadrant_game/                  # Módulo principal de terapia motriz
-│       ├── game.py                     # Modo 1: Juego clásico por cuadrículas
-│       ├── layered_game.py             # Modo 2: Extensión híbrida con figuras y capas continuas
-│       ├── shape_factory.py            # Fábrica matemática de figuras y caminos trazables
-│       ├── procedural_generator.py     # Generador procedural de arquetipos morfológicos
-│       ├── config_manager.py           # Gestor de configuración clínica y persistencia
-│       ├── metrics.py                  # Telemetría motriz y exportador de sesiones clínicas
-│       ├── configs/                    # Perfiles de calibración terapéutica (.env)
-│       │   ├── default.env             # Perfil clínico equilibrado
-│       │   ├── alta_exigencia.env      # Perfil intensivo con umbrales altos y menor tiempo
-│       │   └── baja_exigencia.env      # Perfil de iniciación con tolerancias amplias
-│       └── records/                    # Almacenamiento local de reportes (.json y .csv)
-│
-└── tests/                              # Suite de pruebas automatizadas
-    └── test_procedural_seed.py         # Pruebas de determinismo, tolerancias y cobertura
+├── main.py                          # Lanzador desde el repositorio
+├── requirements.txt
+├── src/
+│   ├── sandbox_games_cli.py         # Ensamblaje de la aplicación
+│   ├── core/
+│   │   ├── layers/
+│   │   ├── network/
+│   │   ├── runtime/
+│   │   └── ui/                     # Biblioteca compartida
+│   └── games/quadrant_game/
+│       ├── configs/                 # Perfiles incluidos con el juego
+│       └── ui/                      # Sesión y telemetría del juego
+├── tools/                           # Emulador y simuladores TCP y OSC
+├── tests/
+└── dist/records/                    # Exportaciones locales, ignoradas por Git
 ```
+
+Para agregar un juego al ejecutable, crea su paquete en `src/games/` con una fábrica `create_game` y regístralo en `GAME_CATALOG`. Cada juego controla su propia vista de supervisión.
+
+El emulador interactivo usa el ratón y su propia ventana de proyección. Para comprobar la comunicación con el ejecutable C++ sin Kinect, activa el mapa sintético del motor y ejecuta SandBox Games con `--protocol tcp`.
 
 ---
 

@@ -8,11 +8,11 @@ Emula los dos canales UDP/OSC del motor de captura y renderizado:
 
 Modos de uso:
   1. Simulación interactiva con agente automático:
-     Terminal 1: ./.venv/bin/python main.py
-     Terminal 2: ./.venv/bin/python mock_engine_osc.py --autopilot
+     Terminal 1: ./.venv/bin/python main.py --protocol osc
+     Terminal 2: ./.venv/bin/python tools/mock_engine_osc.py --autopilot
 
   2. Prueba de integración (verificación de comunicación bidireccional sin interfaz gráfica):
-     ./.venv/bin/python mock_engine_osc.py --self-test
+     ./.venv/bin/python tools/mock_engine_osc.py --self-test
 """
 from __future__ import annotations
 import argparse

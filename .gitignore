@@ -4,8 +4,8 @@ __pycache__/
 *$py.class
 records/*.csv
 records/*.json
-!records/.gitkeep
 **/records/*.csv
 **/records/*.json
-!**/records/.gitkeep
+/dist/
+.pytest_cache/
 .DS_Store

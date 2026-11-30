@@ -1,5 +1,5 @@
 """
-Menú de Inicio Real, Navegación Unificada y Gestión de Ajustes / Semilla ('core.ui.app_shell').
+Menú de Inicio Real, Navegación Unificada y Gestión de Ajustes / Semilla de Rehabilitación por cuadrantes.
 
 Unifica toda la experiencia del usuario en un único caparazón de interfaz:
   1. Menú de Inicio Real ('MENU'): arranque de partida sin popups previos, selección de
@@ -31,19 +31,19 @@ class SandboxAppShell:
     SETTINGS_ADVANCED = "ADVANCED"
     SETTINGS_SEED = "SEED_SYSTEM"
 
-    BG_ROOT = (11, 16, 24)
-    BG_TOPBAR = (16, 23, 35)
-    CARD_BG = (20, 28, 41)
-    CARD_ELEV = (26, 36, 52)
-    BORDER = (50, 68, 94)
-    ACCENT_CYAN = (0, 200, 242)
-    ACCENT_BLUE = (36, 128, 215)
+    BG_ROOT = (15, 22, 25)
+    BG_TOPBAR = (20, 30, 33)
+    CARD_BG = (25, 36, 39)
+    CARD_ELEV = (36, 50, 53)
+    BORDER = (65, 87, 86)
+    ACCENT_CYAN = (143, 229, 190)
+    ACCENT_BLUE = (39, 90, 81)
     ACCENT_EMERALD = (34, 195, 122)
     ACCENT_AMBER = (245, 180, 58)
     ACCENT_CORAL = (238, 76, 88)
-    TEXT_MAIN = (240, 245, 252)
-    TEXT_SUB = (162, 180, 206)
-    TEXT_MUTED = (112, 130, 156)
+    TEXT_MAIN = (236, 242, 238)
+    TEXT_SUB = (170, 190, 183)
+    TEXT_MUTED = (137, 159, 151)
 
     def __init__(self, game: Any, get_font: Callable[[str, int, bool], pygame.font.Font]):
         self.game = game
@@ -75,6 +75,7 @@ class SandboxAppShell:
         self.tcp_connected: bool = False
         self.tcp_stats: dict[str, int] = {}
 
+        self.on_return_to_catalog: Callable[[], None] | None = None
         self.on_toggle_telemetry_popup: Callable[[], None] | None = None
         self.on_toggle_proj_window: Callable[[], None] | None = None
         self.on_switch_input_mode: Callable[[str], None] | None = None
@@ -144,7 +145,7 @@ class SandboxAppShell:
 
         if self.active_view == self.VIEW_MENU:
             self.game.telemetry_map_rect = None
-            self._render_start_menu_view(surface, w, h, y_body, is_emulator)
+            self._render_start_menu_view(surface, w, y_body)
         elif self.active_view == self.VIEW_TELEMETRY:
             if self.telemetry_popup_open:
                 self.game.telemetry_map_rect = None
@@ -192,20 +193,23 @@ class SandboxAppShell:
         pygame.draw.line(surface, self.BORDER, (0, bar_h - 1), (w, bar_h - 1), 1)
 
         f_brand = self.get_font("DejaVu Sans", 15, True)
-        f_sub = self.get_font("DejaVu Sans", 10, False)
         f_nav = self.get_font("DejaVu Sans", 12, True)
         f_badge = self.get_font("DejaVu Sans", 11, True)
 
-        # Marca izquierda
-        b1 = f_brand.render("AR SANDBOX", True, self.ACCENT_CYAN)
-        b2 = f_sub.render("Rehabilitación Motriz", True, self.TEXT_SUB)
-        surface.blit(b1, (14, 8))
-        surface.blit(b2, (14, 28))
+        if self.on_return_to_catalog is not None:
+            library = pygame.Rect(16, 9, 112, 34)
+            pygame.draw.rect(surface, self.BORDER, library, 1, border_radius=7)
+            label = f_nav.render("‹  Biblioteca", True, self.TEXT_MAIN)
+            surface.blit(label, label.get_rect(center=library.center))
+            self.main_hitboxes.append((library, "RETURN_TO_CATALOG", None))
+        else:
+            label = f_brand.render("SandBox Games", True, self.ACCENT_CYAN)
+            surface.blit(label, (16, 16))
 
         # Botones centrales de navegación: Menú | Telemetría + [⧉] | Ajustes
         nx = 158
         nav_items = [
-            ("Menú de Juego", self.VIEW_MENU),
+            ("Sesión", self.VIEW_MENU),
             ("Telemetría", self.VIEW_TELEMETRY),
             ("Ajustes", self.VIEW_SETTINGS),
         ]
@@ -214,10 +218,10 @@ class SandboxAppShell:
             ts = f_nav.render(lbl, True, (255, 255, 255) if active else self.TEXT_SUB)
             bw = ts.get_width() + 24
             br = pygame.Rect(nx, 9, bw, 34)
-            pygame.draw.rect(surface, self.ACCENT_BLUE if active else (26, 36, 52), br, border_radius=7)
+            pygame.draw.rect(surface, self.ACCENT_BLUE if active else self.CARD_BG, br, border_radius=7)
             pygame.draw.rect(
                 surface,
-                (130, 215, 255) if active else self.BORDER,
+                self.ACCENT_CYAN if active else self.BORDER,
                 br,
                 2 if active else 1,
                 border_radius=7,
@@ -243,10 +247,10 @@ class SandboxAppShell:
             st_txt = "● EMULADOR RATÓN"
             st_bg, st_fg = (42, 46, 82), (195, 210, 255)
         elif self.tcp_connected:
-            st_txt = "● KINECT TCP :7000"
+            st_txt = "● TCP conectado"
             st_bg, st_fg = (18, 68, 50), (110, 245, 175)
         else:
-            st_txt = "◌ ESPERANDO HAL :7000"
+            st_txt = "◌ TCP sin conexión"
             st_bg, st_fg = (68, 52, 20), self.ACCENT_AMBER
 
         st_s = f_badge.render(st_txt, True, st_fg)
@@ -263,229 +267,122 @@ class SandboxAppShell:
     # VISTA 1: MENÚ DE INICIO DE JUEGO Y CONTROL DE SESIÓN
     # =========================================================================
     def _render_start_menu_view(
-        self,
-        surface: pygame.Surface,
-        w: int,
-        h: int,
-        y_start: int,
-        is_emulator: bool,
+        self, surface: pygame.Surface, w: int, y_start: int
     ) -> None:
-        pad = 16
-        y = y_start
+        pad = 24
+        title = self.get_font("DejaVu Sans", 26, True)
+        heading = self.get_font("DejaVu Sans", 15, True)
+        body = self.get_font("DejaVu Sans", 13, False)
+        small = self.get_font("DejaVu Sans", 11, False)
+        mono = self.get_font("DejaVu Sans Mono", 13, True)
 
-        f_hero = self.get_font("DejaVu Sans", 20, True)
-        f_sec = self.get_font("DejaVu Sans", 13, True)
-        f_body = self.get_font("DejaVu Sans", 12, False)
-        f_small = self.get_font("DejaVu Sans", 11, False)
-        f_btn = self.get_font("DejaVu Sans", 14, True)
-        f_mono = self.get_font("DejaVu Sans Mono", 12, True)
+        def write(label, point, font=body, color=self.TEXT_SUB):
+            surface.blit(font.render(label, True, color), point)
 
-        # 1. Tarjeta Hero Principal (Estado de Partida + Acción Principal)
-        hero_h = 132
-        hero_r = pygame.Rect(pad, y, w - pad * 2, hero_h)
-        pygame.draw.rect(surface, self.CARD_BG, hero_r, border_radius=12)
-        pygame.draw.rect(surface, (68, 112, 158), hero_r, 1, border_radius=12)
+        def panel(rect):
+            pygame.draw.rect(surface, self.CARD_BG, rect, border_radius=10)
+            pygame.draw.rect(surface, self.BORDER, rect, 1, border_radius=10)
 
-        state_map = {
-            self.game.STATE_WELCOME: ("LISTO PARA INICIAR SESIÓN", self.ACCENT_CYAN),
-            self.game.STATE_PREPARE_FLAT: (f"RONDA {self.game.round_number} · NIVELANDO ARENA", self.ACCENT_AMBER),
-            self.game.STATE_ROUND_ACTIVE: (f"RONDA {self.game.round_number} EN CURSO ({self.game.time_left:.1f}s)", self.ACCENT_EMERALD),
-            self.game.STATE_ROUND_WON: (f"¡RONDA {self.game.round_number} SUPERADA!", (255, 225, 95)),
-            self.game.STATE_GAME_OVER: (f"SESIÓN FINALIZADA · {self.game.score} PTS", self.ACCENT_CORAL),
+        def button(label, rect, action, payload=None, *, primary=False, selected=False):
+            if primary:
+                fill, ink = self.ACCENT_CYAN, self.BG_ROOT
+            elif selected:
+                fill, ink = self.CARD_ELEV, self.ACCENT_CYAN
+            else:
+                fill, ink = self.CARD_BG, self.TEXT_MAIN
+            pygame.draw.rect(surface, fill, rect, border_radius=7)
+            if not primary:
+                pygame.draw.rect(surface, self.ACCENT_CYAN if selected else self.BORDER, rect, 1, border_radius=7)
+            label_image = body.render(label, True, ink)
+            surface.blit(label_image, label_image.get_rect(center=rect.center))
+            self.main_hitboxes.append((rect, action, payload))
+
+        game = self.game
+        states = {
+            game.STATE_WELCOME: ("Lista para iniciar", self.TEXT_SUB),
+            game.STATE_PREPARE_FLAT: (f"Ronda {game.round_number} · Nivelando arena", self.ACCENT_AMBER),
+            game.STATE_ROUND_ACTIVE: (f"Ronda {game.round_number} en curso", self.ACCENT_EMERALD),
+            game.STATE_ROUND_WON: (f"Ronda {game.round_number} superada", self.ACCENT_EMERALD),
+            game.STATE_GAME_OVER: ("Sesión finalizada", self.TEXT_SUB),
         }
-        st_label, st_color = state_map.get(self.game.state, (self.game.state, self.TEXT_MAIN))
-
-        surface.blit(f_small.render(st_label, True, st_color), (hero_r.x + 18, hero_r.y + 14))
-        surface.blit(
-            f_hero.render("Rehabilitación Psicomotriz en Caja de Arena AR", True, self.TEXT_MAIN),
-            (hero_r.x + 18, hero_r.y + 34),
-        )
-
-        sub_info = (
-            f"Perfil clínico: configs/{self.game.config_mgr.active_file}   ·   "
-            f"Puntaje actual: {self.game.score} pts   ·   "
-            f"Rondas completadas: {self.game.metrics.session.rounds_completed}"
-        )
-        surface.blit(f_body.render(sub_info, True, self.TEXT_SUB), (hero_r.x + 18, hero_r.y + 64))
-
-        # Botones de acción primaria de partida
-        by = hero_r.bottom - 44
-        bx = hero_r.x + 18
-        if not self.game.is_match_started or self.game.state == self.game.STATE_GAME_OVER:
-            lbl = "▶  INICIAR PARTIDA" if not self.game.is_match_started else "▶  NUEVA PARTIDA"
-            b_start = pygame.Rect(bx, by, 215, 34)
-            pygame.draw.rect(surface, (18, 152, 98), b_start, border_radius=8)
-            pygame.draw.rect(surface, (125, 248, 192), b_start, 2, border_radius=8)
-            bs = f_btn.render(lbl, True, (255, 255, 255))
-            surface.blit(bs, (b_start.centerx - bs.get_width() // 2, b_start.centery - bs.get_height() // 2))
-            self.main_hitboxes.append((b_start, "START_MATCH", None))
-            bx += 225
+        state_label, state_color = states.get(game.state, (game.state, self.TEXT_SUB))
+        write("Rehabilitación por cuadrantes", (pad, y_start + 12), title, self.TEXT_MAIN)
+        write(state_label, (pad, y_start + 49), body, state_color)
+        profile = game.config_mgr.active_file
+        if game.is_match_started:
+            details = f"{game.score} pts · {game.metrics.session.rounds_completed} rondas superadas"
         else:
-            b_restart = pygame.Rect(bx, by, 185, 34)
-            pygame.draw.rect(surface, (34, 118, 175), b_restart, border_radius=8)
-            pygame.draw.rect(surface, (135, 215, 255), b_restart, 1, border_radius=8)
-            rs = f_sec.render("↻ Reiniciar Partida", True, (255, 255, 255))
-            surface.blit(rs, (b_restart.centerx - rs.get_width() // 2, b_restart.centery - rs.get_height() // 2))
-            self.main_hitboxes.append((b_restart, "START_MATCH", None))
-            bx += 195
+            details = f"Perfil {profile}"
+        d_image = body.render(details, True, self.TEXT_SUB)
+        surface.blit(d_image, (w - pad - d_image.get_width(), y_start + 49))
 
-            if self.game.state == self.game.STATE_PREPARE_FLAT:
-                b_skip = pygame.Rect(bx, by, 185, 34)
-                pygame.draw.rect(surface, (175, 118, 24), b_skip, border_radius=8)
-                pygame.draw.rect(surface, (255, 220, 130), b_skip, 1, border_radius=8)
-                ss = f_sec.render("⏭ Saltar Nivelación", True, (255, 255, 255))
-                surface.blit(ss, (b_skip.centerx - ss.get_width() // 2, b_skip.centery - ss.get_height() // 2))
-                self.main_hitboxes.append((b_skip, "SKIP_FLATTEN", None))
-                bx += 195
+        y = y_start + 86
+        content_width = w - 2 * pad - 16
+        left_width = int(content_width * 0.57)
+        left = pygame.Rect(pad, y, left_width, 294)
+        right = pygame.Rect(left.right + 16, y, content_width - left_width, 294)
+        panel(left)
+        panel(right)
 
-            b_stop = pygame.Rect(bx, by, 185, 34)
-            pygame.draw.rect(surface, (132, 44, 58), b_stop, border_radius=8)
-            pygame.draw.rect(surface, (245, 140, 155), b_stop, 1, border_radius=8)
-            es = f_sec.render("⏹ Terminar Sesión", True, (255, 255, 255))
-            surface.blit(es, (b_stop.centerx - es.get_width() // 2, b_stop.centery - es.get_height() // 2))
-            self.main_hitboxes.append((b_stop, "END_SESSION", None))
-
-        y += hero_h + 12
-
-        # 2. Dos columnas centrales: Izquierda (Modalidad + Paciente) | Derecha (Hardware/Pantalla + Accesos)
-        col_gap = 12
-        col_w = (w - pad * 2 - col_gap) // 2
-        cards_h = max(250, h - y - 92)
-
-        left_r = pygame.Rect(pad, y, col_w, cards_h)
-        right_r = pygame.Rect(pad + col_w + col_gap, y, col_w, cards_h)
-        pygame.draw.rect(surface, self.CARD_BG, left_r, border_radius=10)
-        pygame.draw.rect(surface, self.BORDER, left_r, 1, border_radius=10)
-        pygame.draw.rect(surface, self.CARD_BG, right_r, border_radius=10)
-        pygame.draw.rect(surface, self.BORDER, right_r, 1, border_radius=10)
-
-        # --- Columna Izquierda: Modalidad de Juego e Identificador de Paciente ---
-        ly = left_r.y + 12
-        surface.blit(f_sec.render("MODALIDAD DE LA SESIÓN", True, self.ACCENT_CYAN), (left_r.x + 14, ly))
-        ly += 24
-
-        curr_mode = getattr(self.game, "session_mode", "PROGRESSIVE")
-        modes = [
-            ("PROGRESSIVE", "Progresión Completa", "Alterna cuadrículas, figuras concéntricas y caminos"),
-            ("GRID_ONLY", "Cuadrículas Discretas", "Alcance unimanual/bimanual en grillas 2x2 a 4x4"),
-            ("BOSS_SHAPE", "Figuras Concéntricas", "Control fino agonista/antagonista en bordes"),
-            ("WINDING_PATH", "Caminos Libres", "Trazado continuo y cruce de línea media"),
-        ]
-        for m_code, m_title, m_desc in modes:
-            is_sel = (curr_mode == m_code)
-            mr = pygame.Rect(left_r.x + 12, ly, left_r.width - 24, 40)
-            pygame.draw.rect(surface, (28, 56, 86) if is_sel else self.CARD_ELEV, mr, border_radius=7)
-            pygame.draw.rect(surface, self.ACCENT_CYAN if is_sel else (56, 72, 96), mr, 2 if is_sel else 1, border_radius=7)
-            surface.blit(f_sec.render(m_title, True, (255, 255, 255) if is_sel else self.TEXT_MAIN), (mr.x + 10, mr.y + 5))
-            surface.blit(f_small.render(m_desc, True, self.TEXT_SUB), (mr.x + 10, mr.y + 22))
-            self.main_hitboxes.append((mr, "SET_SESSION_MODE", m_code))
-            ly += 45
-
-        ly += 6
-        surface.blit(f_sec.render("IDENTIFICADOR DEL PACIENTE", True, self.ACCENT_CYAN), (left_r.x + 14, ly))
-        ly += 20
-        pat_box = pygame.Rect(left_r.x + 12, ly, left_r.width - 134, 30)
-        pygame.draw.rect(surface, (12, 17, 26), pat_box, border_radius=6)
-        pygame.draw.rect(surface, self.ACCENT_CYAN if self.editing_patient else self.BORDER, pat_box, 2 if self.editing_patient else 1, border_radius=6)
-        p_disp = (self.patient_buffer + "|") if self.editing_patient else getattr(self.game.metrics, "patient_id", "PACIENTE_01")
-        surface.blit(f_mono.render(p_disp, True, (255, 240, 130) if self.editing_patient else self.TEXT_MAIN), (pat_box.x + 10, pat_box.y + 7))
-        self.main_hitboxes.append((pat_box, "EDIT_PATIENT", None))
-
-        exp_btn = pygame.Rect(pat_box.right + 8, ly, 102, 30)
-        pygame.draw.rect(surface, (36, 98, 128), exp_btn, border_radius=6)
-        pygame.draw.rect(surface, (130, 210, 245), exp_btn, 1, border_radius=6)
-        es = f_small.render("Exportar Datos", True, (255, 255, 255))
-        surface.blit(es, (exp_btn.centerx - es.get_width() // 2, exp_btn.centery - es.get_height() // 2))
-        self.main_hitboxes.append((exp_btn, "EXPORT_METRICS", None))
-
-        # --- Columna Derecha: Fuente de Entrada, Monitor 2 y Paneles ---
-        ry = right_r.y + 12
-        surface.blit(f_sec.render("ENTRADA Y PROYECCIÓN EN MONITOR 2", True, self.ACCENT_CYAN), (right_r.x + 14, ry))
-        ry += 24
-
-        # Selector Hardware Kinect TCP vs Emulador
-        src_w = (right_r.width - 32) // 2
-        is_tcp_src = (self.input_mode_name != "EMULATOR")
-        b_hw = pygame.Rect(right_r.x + 12, ry, src_w, 36)
-        b_em = pygame.Rect(b_hw.right + 8, ry, src_w, 36)
-
-        pygame.draw.rect(surface, (22, 108, 86) if is_tcp_src else self.CARD_ELEV, b_hw, border_radius=7)
-        pygame.draw.rect(surface, (115, 240, 185) if is_tcp_src else self.BORDER, b_hw, 2 if is_tcp_src else 1, border_radius=7)
-        hws = f_small.render("Kinect Hardware (TCP)", True, (255, 255, 255) if is_tcp_src else self.TEXT_SUB)
-        surface.blit(hws, (b_hw.centerx - hws.get_width() // 2, b_hw.centery - hws.get_height() // 2))
-        self.main_hitboxes.append((b_hw, "SWITCH_INPUT_MODE", "TCP"))
-
-        pygame.draw.rect(surface, (78, 56, 138) if not is_tcp_src else self.CARD_ELEV, b_em, border_radius=7)
-        pygame.draw.rect(surface, (195, 175, 255) if not is_tcp_src else self.BORDER, b_em, 2 if not is_tcp_src else 1, border_radius=7)
-        ems = f_small.render("Emulador Ratón", True, (255, 255, 255) if not is_tcp_src else self.TEXT_SUB)
-        surface.blit(ems, (b_em.centerx - ems.get_width() // 2, b_em.centery - ems.get_height() // 2))
-        self.main_hitboxes.append((b_em, "SWITCH_INPUT_MODE", "EMULATOR"))
-        ry += 46
-
-        # Interruptor de Ventana de Proyección en Monitor 2
-        proj_r = pygame.Rect(right_r.x + 12, ry, right_r.width - 24, 40)
-        proj_col = (26, 86, 128) if self.local_proj_window_open else (58, 48, 36)
-        pygame.draw.rect(surface, proj_col, proj_r, border_radius=7)
-        pygame.draw.rect(surface, self.ACCENT_CYAN if self.local_proj_window_open else self.ACCENT_AMBER, proj_r, 1, border_radius=7)
-        proj_lbl = (
-            "Proyección en Monitor 2: ACTIVA [P] (Clic para ocultar al calibrar C++)"
-            if self.local_proj_window_open
-            else "Proyección Local: OCULTA [P] (Delegada al proyector calibrado de C++)"
+        lx, rx = left.x + 16, right.x + 16
+        write("Actividad", (lx, y + 15), heading, self.TEXT_MAIN)
+        modes = (
+            ("PROGRESSIVE", "Progresión completa"),
+            ("GRID_ONLY", "Cuadrículas"),
+            ("BOSS_SHAPE", "Figuras concéntricas"),
+            ("WINDING_PATH", "Caminos libres"),
         )
-        ps = f_small.render(proj_lbl, True, (255, 255, 255))
-        surface.blit(ps, (proj_r.centerx - ps.get_width() // 2, proj_r.centery - ps.get_height() // 2))
-        self.main_hitboxes.append((proj_r, "TOGGLE_PROJ_WINDOW", None))
-        ry += 50
+        current = getattr(game, "session_mode", "PROGRESSIVE")
+        cell = (left.width - 40) // 2
+        for index, (mode, label) in enumerate(modes):
+            row, col = divmod(index, 2)
+            rect = pygame.Rect(lx + col * (cell + 8), y + 42 + row * 42, cell, 34)
+            button(label, rect, "SET_SESSION_MODE", mode, selected=current == mode)
 
-        # Accesos directos a Telemetría (Integrada vs Pop-up) y Ajustes
-        surface.blit(f_sec.render("GESTIÓN DE TELEMETRÍA Y CONFIGURACIÓN", True, self.ACCENT_CYAN), (right_r.x + 14, ry))
-        ry += 22
+        write("ID del paciente", (lx, y + 139), body, self.TEXT_MAIN)
+        field = pygame.Rect(lx, y + 162, left.width - 133, 36)
+        pygame.draw.rect(surface, self.BG_ROOT, field, border_radius=7)
+        pygame.draw.rect(surface, self.ACCENT_CYAN if self.editing_patient else self.BORDER, field, 1, border_radius=7)
+        patient = self.patient_buffer + "|" if self.editing_patient else game.metrics.patient_id
+        prior_clip = surface.get_clip()
+        surface.set_clip(field.inflate(-14, -4))
+        write(patient, (field.x + 8, field.y + 9), mono, self.TEXT_MAIN)
+        surface.set_clip(prior_clip)
+        self.main_hitboxes.append((field, "EDIT_PATIENT", None))
+        button("Exportar", pygame.Rect(field.right + 8, field.y, 93, field.height), "EXPORT_METRICS")
 
-        t_dock = pygame.Rect(right_r.x + 12, ry, src_w, 36)
-        t_pop = pygame.Rect(t_dock.right + 8, ry, src_w, 36)
-        pygame.draw.rect(surface, (30, 74, 118), t_dock, border_radius=7)
-        pygame.draw.rect(surface, (125, 205, 255), t_dock, 1, border_radius=7)
-        tds = f_small.render("Ver Telemetría en Menú", True, (255, 255, 255))
-        surface.blit(tds, (t_dock.centerx - tds.get_width() // 2, t_dock.centery - tds.get_height() // 2))
-        self.main_hitboxes.append((t_dock, "NAV_VIEW", self.VIEW_TELEMETRY))
+        idle = not game.is_match_started or game.state == game.STATE_GAME_OVER
+        cta = "Iniciar sesión" if idle else "Reiniciar"
+        button(cta, pygame.Rect(lx, y + 228, 127, 39), "START_MATCH", primary=True)
+        if not idle:
+            button("Finalizar", pygame.Rect(lx + 135, y + 228, 90, 39), "END_SESSION")
+            if game.state == game.STATE_PREPARE_FLAT:
+                button("Omitir nivelación", pygame.Rect(lx + 233, y + 228, 125, 39), "SKIP_FLATTEN")
 
-        pygame.draw.rect(surface, (28, 108, 92) if self.telemetry_popup_open else (42, 82, 128), t_pop, border_radius=7)
-        pygame.draw.rect(surface, (135, 235, 210), t_pop, 1, border_radius=7)
-        tps = f_small.render("↙ Cerrar Pop-up" if self.telemetry_popup_open else "↗ Telemetría Pop-up", True, (255, 255, 255))
-        surface.blit(tps, (t_pop.centerx - tps.get_width() // 2, t_pop.centery - tps.get_height() // 2))
-        self.main_hitboxes.append((t_pop, "TOGGLE_TELEMETRY_POPUP", None))
-        ry += 44
+        write("Conexión y pantalla", (rx, y + 15), heading, self.TEXT_MAIN)
+        col_width = (right.width - 40) // 2
+        emulated = self.input_mode_name == "EMULATOR"
+        button("Kinect", pygame.Rect(rx, y + 42, col_width, 34), "SWITCH_INPUT_MODE", "TCP", selected=not emulated)
+        button("Ratón", pygame.Rect(rx + col_width + 8, y + 42, col_width, 34), "SWITCH_INPUT_MODE", "EMULATOR", selected=emulated)
+        connection = "Entrada con ratón" if emulated else ("Motor TCP conectado" if self.tcp_connected else "Esperando conexión TCP")
+        color = self.TEXT_SUB if emulated else self.ACCENT_EMERALD if self.tcp_connected else self.ACCENT_AMBER
+        write(connection, (rx, y + 85), small, color)
 
-        cfg_btn = pygame.Rect(right_r.x + 12, ry, right_r.width - 24, 36)
-        pygame.draw.rect(surface, self.CARD_ELEV, cfg_btn, border_radius=7)
-        pygame.draw.rect(surface, self.BORDER, cfg_btn, 1, border_radius=7)
-        cs = f_small.render("⚙ Abrir Ajustes de Dificultad, Perfiles .env y Semilla Personalizada", True, self.TEXT_MAIN)
-        surface.blit(cs, (cfg_btn.centerx - cs.get_width() // 2, cfg_btn.centery - cs.get_height() // 2))
-        self.main_hitboxes.append((cfg_btn, "NAV_VIEW", self.VIEW_SETTINGS))
+        local = self.local_proj_window_open
+        write("Vista de proyección local", (rx, y + 126), body, self.TEXT_MAIN)
+        button(
+            "Ocultar vista local" if local else "Mostrar vista local",
+            pygame.Rect(rx, y + 151, right.width - 32, 35),
+            "TOGGLE_PROJ_WINDOW",
+        )
+        write("Para pruebas; el proyector físico usa Magic Sand.", (rx, y + 194), small)
+        pygame.draw.line(surface, self.BORDER, (rx, y + 221), (right.right - 16, y + 221))
+        button("Aplanar arena", pygame.Rect(rx, y + 232, right.width - 32, 35), "RESET_SAND")
 
-        # 3. Franja inferior de acciones terapéuticas directas
-        strip_y = left_r.bottom + 10
-        strip_r = pygame.Rect(pad, strip_y, w - pad * 2, 42)
-        pygame.draw.rect(surface, self.CARD_BG, strip_r, border_radius=8)
-        pygame.draw.rect(surface, self.BORDER, strip_r, 1, border_radius=8)
-
-        surface.blit(f_small.render("CONTROL RÁPIDO:", True, self.TEXT_SUB), (strip_r.x + 14, strip_r.centery - 7))
-        q_actions = [
-            ("Aplanar Arena [R]", "RESET_SAND", None, (36, 115, 80)),
-            ("Forzar Grilla [N]", "TRIGGER_SPECIAL", "NONE", (48, 66, 94)),
-            ("Forzar Figura [F]", "TRIGGER_SPECIAL", "BOSS_SHAPE", (128, 52, 145)),
-            ("Forzar Camino [C]", "TRIGGER_SPECIAL", "WINDING_PATH", (20, 115, 158)),
-        ]
-        qx = strip_r.x + 140
-        qw = max(110, (strip_r.width - 156 - 24) // 4)
-        for q_lbl, q_act, q_pay, q_col in q_actions:
-            qr = pygame.Rect(qx, strip_r.y + 7, qw, 28)
-            pygame.draw.rect(surface, q_col, qr, border_radius=6)
-            pygame.draw.rect(surface, (160, 210, 245), qr, 1, border_radius=6)
-            qs = f_small.render(q_lbl, True, (255, 255, 255))
-            surface.blit(qs, (qr.centerx - qs.get_width() // 2, qr.centery - qs.get_height() // 2))
-            self.main_hitboxes.append((qr, q_act, q_pay))
-            qx += qw + 8
+        qy = left.bottom + 22
+        write("Probar actividad", (pad, qy), heading, self.TEXT_MAIN)
+        for index, (label, mode) in enumerate((("Cuadrícula", "NONE"), ("Figura", "BOSS_SHAPE"), ("Camino", "WINDING_PATH"))):
+            button(label, pygame.Rect(pad + index * 119, qy + 28, 111, 33), "TRIGGER_SPECIAL", mode)
 
     def _render_telemetry_popped_out_placeholder(self, surface: pygame.Surface, w: int, h: int, y_start: int) -> None:
         card = pygame.Rect(40, y_start + 50, w - 80, 190)
@@ -808,7 +705,9 @@ class SandboxAppShell:
             pygame.draw.rect(surface, (175, 255, 210), tr, 1, border_radius=6)
             surface.blit(ts, (tr.centerx - ts.get_width() // 2, tr.centery - ts.get_height() // 2))
 
-        foot = "[Espacio]: Iniciar/Saltar  ·  [T]: Pop-up Telemetría  ·  [P]: Proyector Monitor 2  ·  [R]: Aplanar  ·  [F/C/N]: Modos"
+        if self.active_view != self.VIEW_MENU:
+            return
+        foot = "Espacio  Iniciar / nivelar     T  Telemetría     P  Vista local     R  Aplanar"
         fs = f_small.render(foot, True, self.TEXT_MUTED)
         surface.blit(fs, (w // 2 - fs.get_width() // 2, h - 20))
 
@@ -845,6 +744,9 @@ class SandboxAppShell:
             return True
         if action == "CANCEL_SEED_RESET":
             self.cancel_pending_seed_change()
+            return True
+        if action == "RETURN_TO_CATALOG" and self.on_return_to_catalog is not None:
+            self.on_return_to_catalog()
             return True
         if action == "NAV_VIEW":
             self.active_view = str(payload)

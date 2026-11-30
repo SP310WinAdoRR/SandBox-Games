@@ -169,6 +169,7 @@ class PygameApplicationRunner:
         open_local_proj_window: bool = True,
         initial_input_mode: str = "TCP",
         max_seconds: float | None = None,
+        allow_return_to_catalog: bool = False,
     ):
         self.game = game
         self.output_port = output_port
@@ -180,6 +181,8 @@ class PygameApplicationRunner:
         self.open_local_proj_window = bool(open_local_proj_window)
         self.input_mode = initial_input_mode.upper()
         self.max_seconds = max_seconds
+        self.allow_return_to_catalog = allow_return_to_catalog
+        self.return_to_catalog = False
 
         self._hardware_port: ISandInputPort | None = (
             getattr(game, "provider", None) if self.input_mode != "EMULATOR" else None
@@ -342,6 +345,9 @@ class PygameApplicationRunner:
     # ------------------------------------------------------------------
     # BUCLE PRINCIPAL DE APLICACIÓN
     # ------------------------------------------------------------------
+    def _request_catalog(self) -> None:
+        self.return_to_catalog = True
+
     def run(self) -> None:
         init_pygame_multi_monitor_safe()
 
@@ -352,6 +358,8 @@ class PygameApplicationRunner:
             resizable=True,
         )
 
+        if hasattr(self.main_win, "minimum_size"):
+            self.main_win.minimum_size = (760, 680)
         if self.open_local_proj_window:
             self.local_proj_win = self._create_proj_window()
 
@@ -360,6 +368,8 @@ class PygameApplicationRunner:
             shell.on_toggle_telemetry_popup = self.toggle_telemetry_popup_window
             shell.on_toggle_proj_window = self.toggle_local_proj_window
             shell.on_switch_input_mode = self.switch_input_mode
+            if self.allow_return_to_catalog:
+                shell.on_return_to_catalog = self._request_catalog
 
         offscreen_proj = pygame.Surface(self.proj_size)
         clock = pygame.time.Clock()
@@ -372,7 +382,7 @@ class PygameApplicationRunner:
         active_window: pygame.Window | None = self.main_win
 
         try:
-            while running:
+            while running and not self.return_to_catalog:
                 dt = clock.tick(self.fps) / 1000.0
                 if self.max_seconds is not None and (time.perf_counter() - start_ts) >= self.max_seconds:
                     running = False

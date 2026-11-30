@@ -572,7 +572,7 @@ class QuadrantTherapyGame(ISandboxGame):
         """Instancia unificada del Menú de Inicio, Telemetría Clínica y Ajustes."""
         shell = getattr(self, "_ui_shell", None)
         if shell is None:
-            from core.ui import SandboxAppShell
+            from .ui.app_shell import SandboxAppShell
             shell = SandboxAppShell(self, get_cached_font)
             self._ui_shell = shell
         return shell
