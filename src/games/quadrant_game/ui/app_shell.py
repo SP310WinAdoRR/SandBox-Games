@@ -18,6 +18,7 @@ class SandboxAppShell:
     SETTINGS_EASY = "EASY"
     SETTINGS_ADVANCED = "ADVANCED"
     SETTINGS_SEED = "SEED_SYSTEM"
+    SETTINGS_SAND = "SAND_REFERENCE"
 
     BG_ROOT = (15, 22, 25)
     BG_TOPBAR = (20, 30, 33)
@@ -365,7 +366,10 @@ class SandboxAppShell:
         )
         write("Para pruebas; el proyector físico usa Magic Sand.", (rx, y + 194), small)
         pygame.draw.line(surface, self.BORDER, (rx, y + 221), (right.right - 16, y + 221))
-        button("Aplanar arena", pygame.Rect(rx, y + 232, right.width - 32, 35), "RESET_SAND")
+        if self.input_mode_name == "TCP":
+            button("Nuevo cero de arena", pygame.Rect(rx, y + 232, right.width - 32, 35), "CAPTURE_SAND_ZERO")
+        else:
+            button("Aplanar arena", pygame.Rect(rx, y + 232, right.width - 32, 35), "RESET_SAND")
 
         qy = left.bottom + 22
         write("Probar actividad", (pad, qy), heading, self.TEXT_MAIN)
@@ -414,9 +418,10 @@ class SandboxAppShell:
         sub_tabs = [
             ("1. Dificultad Rápida", self.SETTINGS_EASY),
             ("2. Parámetros Físicos (.env)", self.SETTINGS_ADVANCED),
-            ("3. Semilla Generativa y Pantalla", self.SETTINGS_SEED),
+            ("3. Semilla y pantalla", self.SETTINGS_SEED),
+            ("4. Calibración de arena", self.SETTINGS_SAND),
         ]
-        sw = (w - pad * 2 - 16) // 3
+        sw = (w - pad * 2 - 8 * (len(sub_tabs) - 1)) // len(sub_tabs)
         for idx, (slbl, sid) in enumerate(sub_tabs):
             sr = pygame.Rect(pad + idx * (sw + 8), y, sw, 32)
             active = (self.settings_subtab == sid)
@@ -446,8 +451,41 @@ class SandboxAppShell:
                 self.game._render_easy_config_body(surface, body_rect, f_sec, f_body, f_mono)
             else:
                 self.game._render_advanced_config_body(surface, body_rect, f_sec, f_body, f_mono)
+        elif self.settings_subtab == self.SETTINGS_SAND:
+            self._render_sand_reference(surface, w, pad, y, f_sec, f_body, f_mono)
         else:
             self._render_seed_and_system_settings(surface, w, h, pad, y, f_sec, f_body, f_mono)
+
+    def _render_sand_reference(self, surface, w, pad, y, f_sec, f_body, f_mono) -> None:
+        card = pygame.Rect(pad, y, w - 2 * pad, 190)
+        pygame.draw.rect(surface, self.CARD_BG, card, border_radius=8)
+        pygame.draw.rect(surface, self.BORDER, card, 1, border_radius=8)
+        x = card.x + 14
+        surface.blit(f_sec.render("Altura cero del juego", True, self.ACCENT_CYAN), (x, y + 14))
+        provider = self.game.provider
+        if self.input_mode_name != "TCP" or not hasattr(provider, "reference_mm"):
+            surface.blit(f_body.render("Disponible al usar el sensor por TCP.", True, self.TEXT_SUB),
+                         (x, y + 42))
+            return
+
+        surface.blit(f_mono.render(f"Referencia TCP: {provider.reference_mm:+.1f} mm", True, self.TEXT_MAIN),
+                     (x, y + 42))
+        surface.blit(f_body.render("Nivela la arena y marca su altura actual como 0 mm.", True, self.TEXT_SUB),
+                     (x, y + 68))
+
+        def button(label, left, top, width, action, value=None, active=True):
+            rect = pygame.Rect(left, top, width, 30)
+            pygame.draw.rect(surface, self.CARD_ELEV if active else self.CARD_BG, rect, border_radius=5)
+            pygame.draw.rect(surface, self.BORDER, rect, 1, border_radius=5)
+            text = f_body.render(label, True, self.TEXT_MAIN if active else self.TEXT_MUTED)
+            surface.blit(text, text.get_rect(center=rect.center))
+            if active:
+                self.main_hitboxes.append((rect, action, value))
+
+        button("Nuevo cero", x, y + 96, 112, "CAPTURE_SAND_ZERO", active=self.tcp_connected)
+        button("Usar cero de C++", x + 120, y + 96, 132, "RESET_SAND_ZERO")
+        for index, step in enumerate((-10, -1, 1, 10)):
+            button(f"{step:+d} mm", x + index * 64, y + 138, 58, "STEP_SAND_ZERO", step)
 
     def _render_env_profile_bar(self, surface, w, pad, y, f_sec, f_body, f_mono) -> None:
         bar = pygame.Rect(pad, y, w - pad * 2, 40)
@@ -810,6 +848,20 @@ class SandboxAppShell:
                 self.game.trigger_normal_round()
             elif hasattr(self.game, "trigger_special_round"):
                 self.game.trigger_special_round(str(payload), cycle_variation=True)
+            return True
+        if action in ("CAPTURE_SAND_ZERO", "RESET_SAND_ZERO", "STEP_SAND_ZERO"):
+            provider = self.game.provider
+            try:
+                if action == "CAPTURE_SAND_ZERO":
+                    reference = provider.capture_reference_mm()
+                else:
+                    reference = 0.0 if action == "RESET_SAND_ZERO" else provider.reference_mm + float(payload)
+                    provider.set_reference_mm(reference)
+                    reference = provider.reference_mm
+                self.game.hold_elapsed = 0.0
+                self.game.show_toast(f"Referencia de arena: {reference:+.1f} mm")
+            except ValueError as error:
+                self.game.show_toast(str(error))
             return True
         if action == "RESET_SAND":
             self.game.provider.reset()

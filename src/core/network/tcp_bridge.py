@@ -106,6 +106,9 @@ class SandboxTCPBridge(ISandInputPort, IProjectionOutputPort):
         self._meta_calibrated = False
         self._meta_inverted = False
         self._meta_synthetic = False
+        self._reference_mm = 0.0
+        self._last_elevation_at = 0.0
+        self._elevation_ready = False
 
         # Mapa continuo enlazado opcionalmente (Modo 2 directo sin pérdida de resolución)
         self._bound_sand_map: Any | None = None
@@ -135,6 +138,35 @@ class SandboxTCPBridge(ISandInputPort, IProjectionOutputPort):
         """Indica si el socket TCP se encuentra actualmente conectado al motor C++."""
         return self._connected.is_set()
 
+    @property
+    def reference_mm(self) -> float:
+        """Altura de la referencia local en las coordenadas del motor C++."""
+        with self._data_lock:
+            return self._reference_mm
+
+    def _set_reference_locked(self, height_mm: float) -> None:
+        self._reference_mm = min(500.0, max(-500.0, height_mm))
+        self._coarse_dirty = True
+        self._last_synced_map_seq = -1
+
+    def set_reference_mm(self, height_mm: float) -> None:
+        if not np.isfinite(height_mm):
+            raise ValueError("La referencia debe ser un número finito.")
+        with self._data_lock:
+            self._set_reference_locked(height_mm)
+
+    def capture_reference_mm(self) -> float:
+        """Toma la mediana de la última cuadrícula TCP utilizable como cero."""
+        with self._data_lock:
+            if (not self.is_connected or not self._elevation_ready
+                    or time.monotonic() - self._last_elevation_at > 1.5):
+                raise ValueError("Espera una cuadrícula TCP activa para marcar el nuevo cero.")
+            height = float(np.median(self._continuous_mm))
+            if not -500.0 <= height <= 500.0:
+                raise ValueError("La altura medida está fuera del rango de ajuste.")
+            self._set_reference_locked(height)
+            return height
+
     def bind_continuous_map(self, sand_map: Any) -> None:
         """
         Enlaza opcionalmente una instancia de 'ContinuousSandMap' para sincronizarle
@@ -150,7 +182,7 @@ class SandboxTCPBridge(ISandInputPort, IProjectionOutputPort):
         with self._data_lock:
             if self._rx_frame_seq == self._last_synced_map_seq or self._rx_frame_seq == 0:
                 return False
-            src = self._continuous_mm
+            src = self._continuous_mm - self._reference_mm
             self._last_synced_map_seq = self._rx_frame_seq
 
         target_h, target_w = sand_map.np_grid.shape
@@ -200,14 +232,15 @@ class SandboxTCPBridge(ISandInputPort, IProjectionOutputPort):
                         out.append(float(mat[y0:y1, x0:x1].mean()))
                 self._coarse_cache = out
 
+            if self._rx_frame_seq:
+                self._coarse_cache = [height - self._reference_mm for height in self._coarse_cache]
             self._coarse_dirty = False
             return list(self._coarse_cache)
 
     def reset(self) -> None:
+        # Cambiar una ronda solo vuelve a sincronizar la arena real y conserva el cero local.
         with self._data_lock:
-            self._continuous_mm.fill(0.0)
-            self._coarse_cache = [0.0] * (self.grid_cols * self.grid_rows)
-            self._coarse_dirty = False
+            self._last_synced_map_seq = -1
 
 
     # IProjectionOutputPort (No-ops para comandos discretos; usa framebuffer completo)
@@ -324,6 +357,8 @@ class SandboxTCPBridge(ISandInputPort, IProjectionOutputPort):
                 pass
 
     def _force_disconnect(self) -> None:
+        with self._data_lock:
+            self._elevation_ready = False
         self._connected.clear()
         with self._sock_lock:
             sock = self._sock
@@ -403,6 +438,9 @@ class SandboxTCPBridge(ISandInputPort, IProjectionOutputPort):
                                 self._meta_calibrated = bool(meta & 0x01)
                                 self._meta_inverted = bool(meta & 0x02)
                                 self._meta_synthetic = bool(meta & 0x04)
+                                self._last_elevation_at = time.monotonic()
+                                # Motores anteriores no envían 0x10. Sus matrices no nulas siguen siendo utilizables.
+                                self._elevation_ready = bool(meta & 0x14) or bool(np.any(grid_i16))
                             self.rx_frames_total += 1
             except (ConnectionRefusedError, TimeoutError, socket.timeout, OSError):
                 if not logged_waiting and not self._stop_event.is_set():

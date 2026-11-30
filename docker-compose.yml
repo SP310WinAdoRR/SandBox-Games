@@ -1,0 +1,10 @@
+services:
+  build:
+    platform: linux/amd64
+    build: .
+    user: "${BUILD_UID:-1000}:${BUILD_GID:-1000}"
+    volumes:
+      - type: bind
+        source: ${SANDBOX_GAMES_BUILD_OUTPUT:-../executables}
+        target: /out
+    command: ["cp", "-rT", "/release/SandBox-Games", "/out/SandBox-Games"]

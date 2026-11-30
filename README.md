@@ -16,6 +16,18 @@ python3 -m venv .venv
 
 El último comando abre la biblioteca. Selecciona **Rehabilitación por cuadrantes** para abrir la sesión.
 
+## Compilar el ejecutable para Linux
+
+Desde el repositorio, con Docker Compose y BuildKit:
+
+```bash
+mkdir -p ../executables
+BUILD_UID="$(id -u)" BUILD_GID="$(id -g)" docker compose run --build --rm build
+../executables/SandBox-Games/SandBox-Games
+```
+
+El paquete requiere Linux x86-64 con glibc 2.31 o posterior. Conserva el directorio `_internal` junto al ejecutable al moverlo a otro equipo. Docker se usa solo para compilar. Para cambiar el destino, asigna a `SANDBOX_GAMES_BUILD_OUTPUT` un directorio que ya exista.
+
 ## Ejecución
 
 | Modo | Comando | Uso |
@@ -46,3 +58,9 @@ La telemetría registra el resultado de cada meta, la altura medida, el tiempo, 
 ```
 
 Las pruebas verifican el intercambio TCP y la reconexión, la generación reproducible, la continuidad de los caminos, el cambio de semilla durante una partida, el arranque en emulador y la exportación. Se ejecutan sin Kinect en un entorno con sockets de bucle local. La distribución USB omite las carpetas de pruebas y herramientas.
+
+### Calibrar el cero de arena por TCP
+
+Con el motor C++ conectado y la arena nivelada, abre **Ajustes → Calibración de arena → Nuevo cero**. El juego toma la mediana de la cuadrícula actual. Si la referencia de C++ es −200 mm, la arena a −200 mm pasa a valer 0 mm en la cuadrícula y en el mapa continuo. Los botones de 1 y 10 mm permiten afinar la referencia local. **Usar cero de C++** quita el ajuste del juego. Si recalibras el nivel del mar en C++, vuelve a usar su cero o captura otra referencia local.
+
+**Invertir** se activa en C++. Las celdas TCP llegan ya orientadas al juego.
