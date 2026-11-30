@@ -1,19 +1,5 @@
 #!/usr/bin/env python3
-"""
-Simulador de comunicación OSC del motor de captura y proyección (Magic Sand C++).
-
-Emula los dos canales UDP/OSC del motor de captura y renderizado:
-  - TX -> 127.0.0.1:7000 : Transmite alturas de la arena a 30 Hz en '/sandbox/grid'.
-  - RX <- 127.0.0.1:7001 : Escucha comandos visuales emitidos por los juegos ('/render/...').
-
-Modos de uso:
-  1. Simulación interactiva con agente automático:
-     Terminal 1: ./.venv/bin/python main.py --protocol osc
-     Terminal 2: ./.venv/bin/python tools/mock_engine_osc.py --autopilot
-
-  2. Prueba de integración (verificación de comunicación bidireccional sin interfaz gráfica):
-     ./.venv/bin/python tools/mock_engine_osc.py --self-test
-"""
+"""Simulador de alturas y comandos de proyección para el modo OSC."""
 from __future__ import annotations
 import argparse
 import random
@@ -286,7 +272,7 @@ def run_self_test() -> int:
     bridge = OSCProjectionOutputAdapter(host="127.0.0.1", port=rx_test_port)
 
     try:
-        # 1. Simular envío binario exacto de C++ (CRemoteGameController::sendGridElevationsOSC)
+        # Simular envío binario exacto de C++ (CRemoteGameController::sendGridElevationsOSC)
         test_heights = [21.5, -18.0, 4.25, 0.0]
         raw_cpp_packet = encode_cpp_osc_grid(test_heights)
         raw_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -299,7 +285,7 @@ def run_self_test() -> int:
         print(f"  [1/3] TX Binario C++ (:{tx_test_port}) -> RX Juego: Enviado={test_heights} | Recibido={received_heights}")
         ok_tx = all(abs(a - b) < 0.01 for a, b in zip(test_heights, received_heights))
 
-        # 2. Simular envío de proyección desde el Juego hacia el Motor C++ (:17001)
+        # Simular envío de proyección desde el Juego hacia el Motor C++ (:17001)
         bridge.send_grid_setup(2, 2)
         bridge.send_cell_progress(0, (0, 184, 220), (255, 30, 39), 0.65)
         bridge.send_hud_timer(0.75, 255, 255, 255)
@@ -319,7 +305,7 @@ def run_self_test() -> int:
             and abs(engine.cell_inner_scale.get(0, 0.0) - 0.65) < 0.01
         )
 
-        # 3. Verificar escalado dinámico de cuadrícula (2x2 -> 4x2 = 8 celdas)
+        # Verificar escalado dinámico de cuadrícula (2x2 -> 4x2 = 8 celdas)
         provider.set_grid_size(4, 2)
         bridge.send_grid_setup(4, 2)
         time.sleep(0.08)

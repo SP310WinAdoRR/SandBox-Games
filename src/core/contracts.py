@@ -1,12 +1,4 @@
-"""
-Contratos e Interfaces (Puertos) para Inversión de Dependencias.
-
-Define el desacoplamiento arquitectónico para los módulos dentro de 'games/<nombre_juego>/':
-  1. Lectura de datos de elevación topográfica a través de 'ISandInputPort'.
-  2. Emisión de instrucciones gráficas hacia el proyector mediante 'IProjectionOutputPort'.
-  3. Ejecución de ciclo de vida, eventos y renderizado sobre superficies 'pygame.Surface'
-     mediante 'ISandboxGame'.
-"""
+"""Contratos de entrada de arena, salida de proyección y ciclo de juego."""
 from __future__ import annotations
 from abc import ABC, abstractmethod
 import pygame

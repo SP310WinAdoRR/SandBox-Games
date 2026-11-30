@@ -1,14 +1,4 @@
-"""
-Videojuego Terapéutico por Cuadrantes ('games.quadrant_game.game').
-
-Implementa la lógica central del Modo 1 (Cuadrículas Discretas):
-  - Segmentación del terreno en matrices de $2 \\times 2$ hasta $8 \\times 8$ cuadrantes.
-  - Evaluación continua de alturas de arena leídas desde 'ISandInputPort'.
-  - Sincronización gráfica en tiempo real hacia 'IProjectionOutputPort'.
-  - Temporizador visual integrado y estabilidad temporal anti-ruido (*hold time*).
-  - Interfaz gráfica para la consola del terapeuta con telemetría biomecánica
-    y configuración interactiva de perfiles '.env' (Modo Fácil y Modo Avanzado).
-"""
+"""Reglas, puntuación y proyección de las rondas por cuadrículas."""
 from __future__ import annotations
 import math
 import random
@@ -596,7 +586,7 @@ class QuadrantTherapyGame(ISandboxGame):
             return
 
         if event.type == pygame.KEYDOWN:
-            # 1. Modo de guardado de nuevo archivo de configuración .env
+            # Modo de guardado de nuevo archivo de configuración .env
             if self.saving_new_env:
                 if event.key == pygame.K_RETURN:
                     fname = self.new_env_buffer.strip() or "personalizado"
@@ -613,7 +603,7 @@ class QuadrantTherapyGame(ISandboxGame):
                         self.new_env_buffer += ch
                 return
 
-            # 2. Modo de edición de campo numérico individual en Modo Avanzado
+            # Modo de edición de campo numérico individual en Modo Avanzado
             if self.editing_field is not None:
                 if event.key == pygame.K_RETURN:
                     self._commit_active_edit()
@@ -628,7 +618,7 @@ class QuadrantTherapyGame(ISandboxGame):
                         self.editing_buffer += ch
                 return
 
-            # 3. Comandos globales de control y atajos de teclado
+            # Comandos globales de control y atajos de teclado
             if event.key == pygame.K_SPACE:
                 if self.state in (self.STATE_WELCOME, self.STATE_GAME_OVER):
                     self.start_new_game()

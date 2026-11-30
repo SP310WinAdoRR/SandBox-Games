@@ -1,19 +1,4 @@
-"""
-Módulo de Ejecución y Gestión Multi-Ventana en Pygame ('core.runtime').
-
-Proporciona:
-  1. Posicionamiento determinista en monitores múltiples mediante SDL2 (incluyendo X11/XWayland).
-  2. 'EmulatorSandInputAdapter': adaptador interactivo de ratón para Modo 1 (cuadrículas) y
-     Modo 2 (mapa continuo 160x120 con pincel radial).
-  3. 'PygameApplicationRunner': orquestador unificado con:
-     - Ventana Principal (Menú de Inicio Real + Ajustes + Telemetría acoplada) en Monitor 0.
-     - Ventana de Proyección del Juego abierta en el **Segundo Monitor por defecto** (Monitor 1
-       fullscreen sin bordes cuando hay >= 2 pantallas, o ventana secundaria en 1 pantalla),
-       conmutable en vivo ('[P]').
-     - Ventana Pop-up independiente y redimensionable para el **Panel de Telemetría Clínica**
-       ('[T]' o botón '[⧉ Pop-up]'), acoplable y desacoplable sin reiniciar la sesión.
-     - Conmutación en vivo entre Hardware Kinect TCP (':7000') y Emulador de Ratón.
-"""
+"""Bucle de Pygame, ventanas de operador y proyección, y entrada por ratón."""
 from __future__ import annotations
 import importlib
 import os
@@ -153,7 +138,7 @@ class PygameApplicationRunner:
     """
     Orquestador multi-ventana de SandBox Games:
       - Ventana Principal (Menú de Juego + Ajustes + Telemetría integrada).
-      - Ventana de Proyección en Monitor 2 por defecto ('open_local_proj_window=True').
+      - La ventana local se abre si el llamador habilita open_local_proj_window.
       - Ventana Pop-up desacoplable para el Panel de Telemetría Clínica.
     """
 
@@ -198,9 +183,9 @@ class PygameApplicationRunner:
         self.telemetry_popup_win: pygame.Window | None = None
         self.brush_radius_norm: float = 0.095
 
-    # ------------------------------------------------------------------
+
     # GESTIÓN DINÁMICA DE VENTANAS SECUNDARIAS Y FUENTES DE ENTRADA
-    # ------------------------------------------------------------------
+
     def _create_proj_window(self) -> pygame.Window:
         displays = pygame.display.get_desktop_sizes()
         if len(displays) >= 2:
@@ -342,9 +327,9 @@ class PygameApplicationRunner:
         col = (255, 95, 95) if left_down else ((85, 235, 130) if right_down else (255, 255, 255))
         pygame.draw.circle(surf, col, (mx, my), rad_px, 2)
 
-    # ------------------------------------------------------------------
+
     # BUCLE PRINCIPAL DE APLICACIÓN
-    # ------------------------------------------------------------------
+
     def _request_catalog(self) -> None:
         self.return_to_catalog = True
 
@@ -455,16 +440,16 @@ class PygameApplicationRunner:
                             row = min(rows - 1, max(0, int(norm[1] * rows)))
                             self.game.provider.modify_cell(row * cols + col, delta)
 
-                # 1. Actualización lógica del juego
+                # Actualización lógica del juego
                 self.game.update(dt)
 
-                # 2. Renderizado y transmisión del framebuffer proyectado hacia C++ (TCP :7000)
+                # Renderizado y transmisión del framebuffer proyectado hacia C++ (TCP :7000)
                 is_emul_flag = (self.input_mode == "EMULATOR")
                 if self.output_port is not None:
                     self.game.render_projection(offscreen_proj)
                     self.output_port.send_projection_frame(offscreen_proj)
 
-                # 3. Ventana de Proyección en Monitor 2 (por defecto activa)
+                # Vista local adicional cuando está habilitada
                 if self.local_proj_win is not None:
                     p_surf = self.local_proj_win.get_surface()
                     if p_surf.get_size() == self.proj_size and self.output_port is not None:
@@ -475,14 +460,14 @@ class PygameApplicationRunner:
                         self._draw_emulator_brush_cursor(self.local_proj_win, mouse_pos[0], mouse_pos[1], left_down, right_down)
                     self.local_proj_win.flip()
 
-                # 4. Ventana Principal (Menú de Juego / Telemetría acoplada / Ajustes)
+                # Ventana Principal (Menú de Juego / Telemetría acoplada / Ajustes)
                 m_surf = self.main_win.get_surface()
                 self.game.render_inspector(m_surf, is_emulator=is_emul_flag)
                 if active_window == self.main_win:
                     self._draw_emulator_brush_cursor(self.main_win, mouse_pos[0], mouse_pos[1], left_down, right_down)
                 self.main_win.flip()
 
-                # 5. Ventana Pop-up independiente de Telemetría Clínica (si está abierta)
+                # Ventana Pop-up independiente de Telemetría Clínica (si está abierta)
                 if self.telemetry_popup_win is not None and hasattr(self.game, "render_telemetry_popup"):
                     t_surf = self.telemetry_popup_win.get_surface()
                     self.game.render_telemetry_popup(t_surf, is_emulator=is_emul_flag)

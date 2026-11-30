@@ -1,22 +1,4 @@
-"""
-Fábrica de Primitivas Geométricas y Figuras Compuestas ('games.quadrant_game.shape_factory').
-
-Implementa la arquitectura basada en los patrones Composite y Abstract Factory para la generación
-de niveles especiales (desafíos de figuras superpuestas y caminos continuos):
-  1. Primitivas Modulares ('ShapePrimitive'):
-     - 'CirclePrimitive': Círculos sólidos convexos.
-     - 'RingPrimitive': Anillos perimetrales continuos.
-     - 'StarPrimitive': Estrellas regulares de N puntas (n = 3 a 8).
-     - 'RegularPolygonPrimitive': Polígonos regulares convexos (n = 3 a 8 lados).
-     - 'SplinePathPrimitive': Trayectorias psicomotoras continuas con interpolación Catmull-Rom.
-  2. Composición y Tolerancia Biofísica ('CompositeTherapeuticShape'):
-     - Ensambla figuras multicapa con sustracción booleana y márgenes radiales de seguridad.
-     - Modela el ángulo de talud natural de la arena seca (theta ~ 32°) para calibrar umbrales
-       admisibles de profundidad y elevación antes del colapso del terreno.
-  3. Factorías Especializadas:
-     - 'TherapeuticShapeFactory': Ensambla figuras concéntricas y poligonales superpuestas.
-     - 'TherapeuticPathFactory': Ensambla trayectorias de curvas suaves para reentrenamiento continuo.
-"""
+"""Generación de figuras y trayectos con umbrales de altura para la arena."""
 from __future__ import annotations
 from abc import ABC, abstractmethod
 import math
@@ -631,7 +613,7 @@ class CompositeTherapeuticShape:
         self.width = width
         self.height = height
 
-        # 1. Cálculo del margen radial efectivo entre capas superpuestas
+        # Cálculo del margen radial efectivo entre capas superpuestas
         if overlap_margin_px is not None:
             self.overlap_margin_px = float(overlap_margin_px)
         elif len(primitives) >= 2:
@@ -643,7 +625,7 @@ class CompositeTherapeuticShape:
         else:
             self.overlap_margin_px = 45.0
 
-        # 2. Área efectiva neta (restando la superposición de capas interiores)
+        # Área efectiva neta (restando la superposición de capas interiores)
         if len(primitives) >= 2:
             outer_area = primitives[0].calculate_area_pixels()
             inner_area = sum(p.calculate_area_pixels() for p in primitives[1:])
@@ -651,7 +633,7 @@ class CompositeTherapeuticShape:
         else:
             self.effective_area_px = sum(p.calculate_area_pixels() for p in primitives)
 
-        # 3. Radio crítico para la estabilidad de la arena bajo el ángulo de talud
+        # Radio crítico para la estabilidad de la arena bajo el ángulo de talud
         raw_min_r = min((p.get_effective_radius() for p in primitives), default=50.0)
         if len(primitives) >= 2:
             self.min_feature_radius = max(16.0, min(raw_min_r, self.overlap_margin_px * 0.65))
@@ -664,7 +646,7 @@ class CompositeTherapeuticShape:
         # Cota máxima física admisible con factor de seguridad de 0.75
         self.physical_max_depth_mm = max(12.0, self.min_feature_radius * self.natural_repose_tan * 0.75)
 
-        # 4. Calibración continua de tolerancia y umbral según el área superficial
+        # Calibración continua de tolerancia y umbral según el área superficial
         var_clamped = max(0.85, min(1.15, float(tolerance_variance)))
         if self.effective_area_px < 18000:
             base_tol = 0.34

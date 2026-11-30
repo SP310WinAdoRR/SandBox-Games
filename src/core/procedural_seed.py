@@ -1,16 +1,4 @@
-"""
-Módulo de Semillas Generativas y Wrapper Procedural ('core.procedural_seed').
-
-Proporciona:
-  1. 'GenerativeSeed': Encapsulación de semilla generativa determinista basada en funciones
-     criptográficas de dispersión (SHA-256), derivación determinista de sub-semillas por ronda
-     y metadatos de trazabilidad clínica.
-  2. 'RoundLevelSpec': Especificación inmutable de configuración para cada ronda (incluyendo
-     niveles especiales de figuras superpuestas y caminos trazables con calibración de talud).
-  3. 'ProceduralGameWrapper': Wrapper (patrón Decorator) que envuelve instancias de 'ISandboxGame',
-     inyectando la semilla generativa, orquestando la progresión procedural de niveles
-     estándar y especiales, y enriqueciendo la telemetría clínica con trazabilidad reproducible.
-"""
+"""Semillas reproducibles y especificaciones de rondas."""
 from __future__ import annotations
 import hashlib
 import os
@@ -243,7 +231,7 @@ class ProceduralGameWrapper(ISandboxGame):
 
         cfg = getattr(getattr(self.wrapped_game, "config_mgr", None), "config", None)
 
-        # 1. Determinar modalidad de ronda (Estándar o Especial)
+        # Determinar modalidad de ronda (Estándar o Especial)
         if force_special == "NONE":
             special_phase = None
         elif force_special is not None:
@@ -251,7 +239,7 @@ class ProceduralGameWrapper(ISandboxGame):
         else:
             special_phase = self._select_special_phase_for_round(round_num, rng)
 
-        # 2. Resolución de cuadrícula según progresión del perfil .env
+        # Resolución de cuadrícula según progresión del perfil .env
         if cfg:
             if cfg.MAX_GRID_STAGE <= 1 or round_num <= 4:
                 cols, rows = cfg.INITIAL_COLS, cfg.INITIAL_ROWS
@@ -274,7 +262,7 @@ class ProceduralGameWrapper(ISandboxGame):
         else:
             base_time_limit = 15.0
 
-        # 3. Construcción de Nivel Especial mediante fábricas modulares
+        # Construcción de Nivel Especial mediante fábricas modulares
         if special_phase in ("BOSS_SHAPE", "WINDING_PATH"):
             from games.quadrant_game.shape_factory import TherapeuticShapeFactory, TherapeuticPathFactory
 
@@ -319,7 +307,7 @@ class ProceduralGameWrapper(ISandboxGame):
                 sand_tolerance_mm=comp_shape.sand_tolerance_mm,
             )
 
-        # 4. Construcción de Nivel Estándar por Cuadrantes
+        # Construcción de Nivel Estándar por Cuadrantes
         num_cells = cols * rows
         max_sim = getattr(cfg, "MAX_SIMULTANEOUS_TARGETS", 1) if cfg else 1
         bimanual_cat = getattr(cfg, "BIMANUAL_CATEGORY", "MIXTO") if cfg else "MIXTO"
@@ -488,9 +476,8 @@ class ProceduralGameWrapper(ISandboxGame):
             self.wrapped_game.show_toast(f"Modo Cuadrantes Estándar ({spec.cols}x{spec.rows})")
         return spec
 
-    # -------------------------------------------------------------------------
+
     # Delegación e Implementación de ISandboxGame
-    # -------------------------------------------------------------------------
 
     @property
     def title(self) -> str:
@@ -544,9 +531,8 @@ class ProceduralGameWrapper(ISandboxGame):
             metrics_mgr.session.seed = self.seed.seed_str
         self.wrapped_game.shutdown()
 
-    # -------------------------------------------------------------------------
+
     # Superposiciones Gráficas de Trazabilidad
-    # -------------------------------------------------------------------------
 
     def _render_seed_badge_inspector(self, surface: pygame.Surface) -> None:
         """

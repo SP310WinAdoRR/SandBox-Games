@@ -1,17 +1,4 @@
-"""
-Módulo del Motor para Capas, Máscaras y Lectura Rasterizada ('core.layers').
-
-Proporciona el Modo de Renderizado y Evaluación Continua del motor en Python,
-desacoplado del análisis discreto por cuadrantes:
-  1. 'ContinuousSandMap': Mapa topográfico continuo 2D de elevación de arena en milímetros (mm),
-     acelerado mediante tabla de color LUT 256x4 en C nativo (NumPy), banderas dirty separadas
-     para evaluación lógica vs. relieve visual, y reutilización de superficies escaladas sin malloc por frame.
-  2. 'RasterMaskLayer': Capa espacial delimitada por una máscara binaria 2D ('pygame.mask.Mask'),
-     con extracción vectorizada de coordenadas activas, sustracción booleana (A \\ B) y recorte
-     longitudinal para tramos de caminos continuos.
-  3. 'LayerEvaluationResult': Objeto de transferencia de datos (DTO) inmutable con las métricas
-     cuantitativas de cada capa evaluada.
-"""
+"""Mapa continuo de arena y evaluación de metas delimitadas por máscaras."""
 from __future__ import annotations
 from dataclasses import dataclass
 import math
@@ -348,7 +335,7 @@ class RasterMaskLayer:
         self.mask_w = max(1, mw)
         self.mask_h = max(1, mh)
 
-        # Extracción vectorizada en C (sustituye 19,200 llamadas a mask.get_at en Python)
+        # Extraer las coordenadas de la máscara una vez y reutilizarlas al evaluar.
         mask_surf = self.mask.to_surface(setcolor=(255, 255, 255, 255), unsetcolor=(0, 0, 0, 0))
         alpha_wh = pygame.surfarray.array_alpha(mask_surf) > 0  # shape (W, H)
         xs_arr, ys_arr = np.nonzero(alpha_wh)
@@ -433,7 +420,7 @@ class RasterMaskLayer:
         )
 
     def evaluate(self, sand_map: ContinuousSandMap) -> LayerEvaluationResult:
-        """Evalúa cuantitativamente el estado de la arena dentro de la máscara en C nativo (NumPy)."""
+        """Evalúa cuantitativamente el estado de la arena dentro de la máscara a partir de sus alturas."""
         n_pixels = int(self._np_xs.size)
         if n_pixels == 0:
             return LayerEvaluationResult(

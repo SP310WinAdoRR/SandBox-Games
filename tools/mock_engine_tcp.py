@@ -1,14 +1,5 @@
 #!/usr/bin/env python3
-"""
-Simulador y Verificador End-to-End del Servidor TCP HAL de Caja Negra ('mock_engine_tcp.py').
-
-Emula exactamente el protocolo binario 'MSND' v1 implementado en 'CSandboxTcpBridge' (C++):
-  - Escucha en TCP (por defecto 127.0.0.1:7000).
-  - Acepta 'MSG_STREAM_CONFIG', 'MSG_PING', 'MSG_CLEAR_DISPLAY' y 'MSG_VIDEO_FRAME' (raw o zlib).
-  - Transmite 'MSG_ELEVATION_FRAME' (matriz continua int16 en unidades de 0.1 mm a 30 Hz).
-  - Incluye modo '--self-test' que valida la transmisión bidireccional real de alturas numéricas
-    y la integridad/descompresión de imágenes RGBA proyectadas tanto en Modo 1 como en Modo 2.
-"""
+"""Servidor de pruebas MSND. Emite mapas sintéticos y recibe cuadros de proyección."""
 from __future__ import annotations
 
 import argparse
@@ -206,7 +197,7 @@ def run_self_test() -> int:
     bridge = SandboxTCPBridge(host="127.0.0.1", port=port, max_tx_fps=60)
 
     try:
-        # 1. Esperar handshake y recepción de mapas continuos reales
+        # Esperar handshake y recepción de mapas continuos reales
         deadline = time.perf_counter() + 3.0
         while time.perf_counter() < deadline and bridge.rx_frames_total < 3:
             time.sleep(0.02)
@@ -214,7 +205,7 @@ def run_self_test() -> int:
         assert bridge.is_connected, "El cliente Python no logró conectar al servidor TCP."
         assert bridge.rx_frames_total >= 3, "No se recibieron matrices de elevación por TCP."
 
-        # 2. Inyectar un patrón numérico conocido (+38.5 mm izquierda, -29.0 mm derecha) y verificar precisión
+        # Inyectar un patrón numérico conocido (+38.5 mm izquierda, -29.0 mm derecha) y verificar precisión
         known = np.zeros((120, 160), dtype=np.float32)
         known[:, :80] = 38.5
         known[:, 80:] = -29.0
@@ -228,7 +219,7 @@ def run_self_test() -> int:
         q_heights = bridge.get_heights()
         assert abs(q_heights[0] - 38.5) < 0.2 and abs(q_heights[1] - (-29.0)) < 0.2, f"Lectura errónea: {q_heights}"
 
-        # 3. Instanciar juego real, proyectar Modo 1 (Grilla) y Modo 2 (BOSS_SHAPE + WINDING_PATH) de vuelta al servidor
+        # Instanciar juego real, proyectar Modo 1 (Grilla) y Modo 2 (BOSS_SHAPE + WINDING_PATH) de vuelta al servidor
         game = create_game(bridge, bridge, patient_id="SELF_TEST_TCP", seed=777)
         proj_surf = pygame.Surface((800, 600))
 

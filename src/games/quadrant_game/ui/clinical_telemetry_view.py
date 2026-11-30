@@ -1,22 +1,4 @@
-"""
-Renderizador del Panel de Telemetría Clínica de Rehabilitación por cuadrantes.
-
-Diseñado bajo principios de exergaming clínico (SRRR / COSMIN / Pirovano et al., 2016):
-  - Zona 1: Visor Topográfico 2D en Tiempo Real (Cuadrículas o Capas Continuas 160x120)
-            y controles rápidos de intervención terapéutica.
-  - Zona 2: Matriz de 4 Tarjetas KPI orientadas a dominios neuromotores:
-            1. Iniciación y Ritmo Motor (Latencia RT, Tiempo Motor MT, Sostenimiento).
-            2. Graduación Propioceptiva de Fuerza (Sesgo CE Under/Overshoot, Contención).
-            3. Simetría Hemisférica y Praxis Bimanual (Balance Izq/Der, Línea Media).
-            4. Desempeño Visomotor Fitts y Dosimetría (Throughput TP, Tendencia Fatiga).
-            * Nota de alcance: muestra las estadísticas básicas existentes y presenta la
-              estructura visual orientada a los nuevos biomarcadores sin implementar aún
-              su cálculo backend real ('Pendiente captura v2').
-  - Zona 3: Registro cronológico clínico por ronda y exportación CSV/JSON.
-
-Soporta renderizado tanto integrado dentro del Menú Principal como desacoplado en una
-ventana Pop-up independiente ('is_popup=True').
-"""
+"""Vista de relieve, resultados por ronda e indicadores de sesión."""
 from __future__ import annotations
 from typing import Any
 import pygame
@@ -68,9 +50,9 @@ class ClinicalTelemetryRenderer:
         if is_popup:
             surface.fill(self.BG_DARK)
 
-        # ------------------------------------------------------------------
+
         # CABECERA DEL PANEL DE TELEMETRÍA + BOTÓN POP-UP / ACOPLAR
-        # ------------------------------------------------------------------
+
         hdr_rect = pygame.Rect(pad, y_cursor, w - pad * 2, 36)
         pygame.draw.rect(surface, self.CARD_BG, hdr_rect, border_radius=8)
         pygame.draw.rect(surface, self.BORDER, hdr_rect, 1, border_radius=8)
@@ -109,9 +91,9 @@ class ClinicalTelemetryRenderer:
 
         y_cursor += 44
 
-        # ------------------------------------------------------------------
+
         # ZONA 1: VISOR TOPOGRÁFICO 2D EN VIVO + CONTROLES RÁPIDOS DE RONDA
-        # ------------------------------------------------------------------
+
         render_mode = getattr(game, "render_mode", "GRID")
         if render_mode == "LAYERS":
             arch = getattr(game, "active_layer_archetype", None) or "CAPAS"
@@ -168,9 +150,9 @@ class ClinicalTelemetryRenderer:
 
         y_cursor += topo_h + 10
 
-        # ------------------------------------------------------------------
+
         # ZONA 2: MATRIZ DE 4 TARJETAS KPI BIOMÉDICAS (ORIENTACIÓN CLÍNICA)
-        # ------------------------------------------------------------------
+
         z2_hdr = f_sec.render("2. DOMINIOS CLÍNICOS DE DESEMPEÑO NEUROMOTOR", True, self.TEXT_MAIN)
         surface.blit(z2_hdr, (pad, y_cursor))
         note_s = f_small.render("Vista orientada a protocolo clínico (biomarcadores v2 en previsualización)", True, self.TEXT_MUTED)
@@ -244,9 +226,9 @@ class ClinicalTelemetryRenderer:
 
         y_cursor += kpi_grid_h + 10
 
-        # ------------------------------------------------------------------
+
         # ZONA 3: REGISTRO CRONOLÓGICO CLÍNICO + BOTÓN EXPORTAR CSV/JSON
-        # ------------------------------------------------------------------
+
         surface.blit(f_sec.render("3. HISTORIAL CRONOLÓGICO DE RONDAS", True, self.TEXT_MAIN), (pad, y_cursor + 2))
         exp_s = f_small.render("Exportar CSV/JSON [G]", True, (255, 255, 255))
         exp_r = pygame.Rect(w - pad - exp_s.get_width() - 16, y_cursor - 1, exp_s.get_width() + 16, 21)

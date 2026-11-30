@@ -1,20 +1,4 @@
-"""
-Puente Binario TCP de Caja Negra ('core.network.tcp_bridge').
-
-Implementa el cliente bidireccional de baja latencia compatible con 'CSandboxTcpBridge'
-del motor C++ ('Magic-Sand-Expanded'), cumpliendo simultáneamente los contratos
-'ISandInputPort' e 'IProjectionOutputPort' sin acoplar ninguna lógica de dominio en C++:
-
-  - Recepción (C++ -> Python, 'MSG_ELEVATION_FRAME' 0x01):
-    Recibe matrices topográficas continuas (por defecto 160x120 int16 en unidades de 0.1 mm)
-    directamente hacia un arreglo NumPy 'float32', alimentando tanto el mapa continuo de
-    figuras/caminos (Modo 2) como la reducción por bloques hacia cuadrantes (Modo 1).
-
-  - Transmisión (Python -> C++, 'MSG_VIDEO_FRAME' 0x10):
-    Toma la superficie 'pygame.Surface' renderizada por cualquier juego, comprime sus bytes
-    RGBA/RGB con 'zlib' (nivel 1, ~35-80 KB por cuadro) en un hilo emisor dedicado con cola
-    de descarte ('maxsize=1') y la proyecta en la ventana/proyector calibrado de C++.
-"""
+"""Cliente MSND v1 para recibir elevaciones y enviar cuadros al motor C++."""
 from __future__ import annotations
 
 import queue
@@ -181,9 +165,9 @@ class SandboxTCPBridge(ISandInputPort, IProjectionOutputPort):
         sand_map.sync_from_coarse_heights(src.ravel(), src.shape[1], src.shape[0])
         return True
 
-    # ------------------------------------------------------------------
+
     # ISandInputPort
-    # ------------------------------------------------------------------
+
     def set_grid_size(self, cols: int, rows: int) -> None:
         new_c = max(1, int(cols))
         new_r = max(1, int(rows))
@@ -225,9 +209,9 @@ class SandboxTCPBridge(ISandInputPort, IProjectionOutputPort):
             self._coarse_cache = [0.0] * (self.grid_cols * self.grid_rows)
             self._coarse_dirty = False
 
-    # ------------------------------------------------------------------
+
     # IProjectionOutputPort (No-ops para comandos discretos; usa framebuffer completo)
-    # ------------------------------------------------------------------
+
     def reconfigure_endpoint(self, host: str, port: int) -> None:
         # Evitar que la carga inicial de default.env (puerto OSC 7001) pise el puerto TCP CLI (7000)
         if self._preserve_initial_endpoint and not self._initial_reconfigure_skipped:
@@ -319,9 +303,9 @@ class SandboxTCPBridge(ISandInputPort, IProjectionOutputPort):
             return
         self._enqueue_tx_item((int(width), int(height), int(channels), raw_bytes))
 
-    # ------------------------------------------------------------------
+
     # Gestión interna de hilos y sockets TCP
-    # ------------------------------------------------------------------
+
     def _next_seq(self) -> int:
         self._tx_seq = (self._tx_seq + 1) & 0xFFFFFFFF
         return self._tx_seq

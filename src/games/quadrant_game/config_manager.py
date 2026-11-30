@@ -1,9 +1,4 @@
-"""
-Gestor de Configuración y Perfiles Clínicos ('games.quadrant_game.config_manager').
-
-Administra la persistencia, carga, traducción y validación de perfiles terapéuticos
-almacenados en formato '.env' dentro del directorio 'configs/'.
-"""
+"""Lectura, validación y guardado de perfiles de juego."""
 from __future__ import annotations
 import os
 from dataclasses import dataclass, fields

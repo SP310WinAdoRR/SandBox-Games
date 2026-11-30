@@ -1,12 +1,4 @@
-"""
-Juego Terapéutico con Herencia Directa de los 2 Modos del Motor:
-  1. Modo Cuadrículas ('QuadrantTherapyGame' - 'RENDER_MODE_GRID'):
-     Mantiene el juego clásico de cuadrantes completamente aislado e intacto.
-  2. Modo Capas y Lectura Rasterizada ('LayeredRendererMixin' - 'RENDER_MODE_LAYERS'):
-     Evalúa figuras superpuestas ('TherapeuticShapeFactory') y caminos trazables
-     ('TherapeuticPathFactory') sobre un mapa continuo de arena ('ContinuousSandMap')
-     mediante máscaras ('RasterMaskLayer'), sin emplear cuadrículas.
-"""
+"""Progresión entre cuadrículas y rondas de figuras o caminos."""
 from __future__ import annotations
 import time
 import pygame
@@ -156,9 +148,9 @@ class LayeredQuadrantTherapyGame(QuadrantTherapyGame, LayeredRendererMixin):
             return f"{base_t} [Semilla: {self.seed.seed_str}]"
         return base_t
 
-    # =========================================================================
+
     # GENERACIÓN PROCEDURAL DETERMINISTA POR RONDA (CUADRÍCULAS vs CAPAS)
-    # =========================================================================
+
     def _select_special_phase_for_round(self, round_num: int) -> str | None:
         """
         Determina si una ronda corresponde a una fase especial según el intervalo configurado.
@@ -497,9 +489,9 @@ class LayeredQuadrantTherapyGame(QuadrantTherapyGame, LayeredRendererMixin):
         self.show_toast(f"Modo Cuadrículas Estándar ({spec.cols}x{spec.rows})")
         return spec
 
-    # =========================================================================
+
     # CICLO DE ACTUALIZACIÓN DUAL: MODO 1 (CUADRÍCULAS) vs MODO 2 (CAPAS)
-    # =========================================================================
+
     def update(self, dt: float | None = None) -> None:
         """
         Actualiza el estado de la lógica del juego y evalúa las condiciones de victoria.
@@ -605,9 +597,9 @@ class LayeredQuadrantTherapyGame(QuadrantTherapyGame, LayeredRendererMixin):
             if now - self.round_win_time > cfg.WIN_PAUSE_SEC:
                 self.next_round()
 
-    # =========================================================================
+
     # RENDERIZADO DUAL: MODO 1 (CUADRÍCULAS) vs MODO 2 (CAPAS)
-    # =========================================================================
+
     def render(self, surface: pygame.Surface, is_emulator: bool = True) -> None:
         """
         Renderiza la vista proyectada sobre el cajón de arena según el modo activo.
@@ -767,7 +759,7 @@ class LayeredQuadrantTherapyGame(QuadrantTherapyGame, LayeredRendererMixin):
         """
         Dibuja una marca de agua discreta con la semilla activa únicamente cuando el usuario
         configuró explícitamente una semilla personalizada (de lo contrario la semilla aleatoria
-        opera de forma 100% transparente en segundo plano).
+        se genera automáticamente al iniciar).
         """
         if not getattr(self, "is_custom_seed", False):
             return

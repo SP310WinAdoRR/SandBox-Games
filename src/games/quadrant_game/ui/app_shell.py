@@ -1,16 +1,4 @@
-"""
-Menú de Inicio Real, Navegación Unificada y Gestión de Ajustes / Semilla de Rehabilitación por cuadrantes.
-
-Unifica toda la experiencia del usuario en un único caparazón de interfaz:
-  1. Menú de Inicio Real ('MENU'): arranque de partida sin popups previos, selección de
-     modalidad terapéutica, edición de ID de paciente, conmutación Hardware Kinect TCP vs.
-     Emulador de Ratón y control de ventana de proyección en Monitor 2.
-  2. Panel de Telemetría Clínica ('TELEMETRY'): visualizable integrado dentro del menú o
-     desacoplado en una ventana Pop-up independiente ('pygame.Window').
-  3. Ajustes ('SETTINGS'): dificultad rápida, parámetros físicos avanzados, perfiles '.env'
-     y configuración manual de Semilla Generativa con Modal de Confirmación de Reinicio
-     cuando ya existe una partida en curso.
-"""
+"""Navegación, controles de sesión y configuración del juego de cuadrantes."""
 from __future__ import annotations
 import time
 from typing import Any, Callable
@@ -90,9 +78,9 @@ class SandboxAppShell:
             or self.game.editing_field is not None
         )
 
-    # =========================================================================
+
     # GESTIÓN DE SEMILLA PERSONALIZADA Y MODAL DE CONFIRMACIÓN DE REINICIO
-    # =========================================================================
+
     def request_seed_change(self, raw_seed: str | None, is_custom: bool = True) -> None:
         """
         Solicita aplicar una nueva semilla generativa:
@@ -133,9 +121,9 @@ class SandboxAppShell:
         self.pending_seed_modal = None
         self.game.show_toast("Cambio de semilla cancelado — la partida continúa")
 
-    # =========================================================================
+
     # RENDERIZADO DE LA VENTANA PRINCIPAL UNIFICADA
-    # =========================================================================
+
     def render_main(self, surface: pygame.Surface, is_emulator: bool = False) -> None:
         w, h = surface.get_size()
         self.main_hitboxes.clear()
@@ -184,9 +172,9 @@ class SandboxAppShell:
             tcp_connected=self.tcp_connected,
         )
 
-    # =========================================================================
+
     # BARRA SUPERIOR DE NAVEGACIÓN UNIFICADA
-    # =========================================================================
+
     def _render_top_navbar(self, surface: pygame.Surface, w: int, is_emulator: bool) -> int:
         bar_h = 52
         pygame.draw.rect(surface, self.BG_TOPBAR, pygame.Rect(0, 0, w, bar_h))
@@ -263,9 +251,9 @@ class SandboxAppShell:
 
         return bar_h + 10
 
-    # =========================================================================
+
     # VISTA 1: MENÚ DE INICIO DE JUEGO Y CONTROL DE SESIÓN
-    # =========================================================================
+
     def _render_start_menu_view(
         self, surface: pygame.Surface, w: int, y_start: int
     ) -> None:
@@ -411,9 +399,9 @@ class SandboxAppShell:
         surface.blit(ds, (dock_btn.centerx - ds.get_width() // 2, dock_btn.centery - ds.get_height() // 2))
         self.main_hitboxes.append((dock_btn, "TOGGLE_TELEMETRY_POPUP", None))
 
-    # =========================================================================
+
     # VISTA 3: AJUSTES (DIFICULTAD, AVANZADO, PERFILES .ENV Y SEMILLA)
-    # =========================================================================
+
     def _render_settings_view(self, surface: pygame.Surface, w: int, h: int, y_start: int) -> None:
         pad = 14
         y = y_start
@@ -639,9 +627,9 @@ class SandboxAppShell:
         )
         surface.blit(f_mono.render(diag_str, True, self.TEXT_SUB), (sys_card.x + 16, sys_card.y + 90))
 
-    # =========================================================================
+
     # MODAL DE CONFIRMACIÓN DE REINICIO AL CAMBIAR LA SEMILLA
-    # =========================================================================
+
     def _render_seed_confirmation_modal(self, surface: pygame.Surface, w: int, h: int) -> None:
         overlay = pygame.Surface((w, h), pygame.SRCALPHA)
         overlay.fill((5, 8, 14, 195))
@@ -711,9 +699,9 @@ class SandboxAppShell:
         fs = f_small.render(foot, True, self.TEXT_MUTED)
         surface.blit(fs, (w // 2 - fs.get_width() // 2, h - 20))
 
-    # =========================================================================
+
     # MANEJO DE CLICS Y TECLADO (VENTANA PRINCIPAL + VENTANA POP-UP)
-    # =========================================================================
+
     def handle_click(self, mx: int, my: int, is_popup: bool = False) -> bool:
         boxes = self.popup_hitboxes if is_popup else self.main_hitboxes
 
@@ -891,7 +879,7 @@ class SandboxAppShell:
         if event.type != pygame.KEYDOWN:
             return False
 
-        # 1. Modal de confirmación de cambio de semilla tiene prioridad absoluta
+        # Modal de confirmación de cambio de semilla tiene prioridad absoluta
         if self.pending_seed_modal is not None:
             if event.key in (pygame.K_RETURN, pygame.K_KP_ENTER):
                 self.confirm_pending_seed_change()
@@ -899,7 +887,7 @@ class SandboxAppShell:
                 self.cancel_pending_seed_change()
             return True
 
-        # 2. Edición de semilla personalizada
+        # Edición de semilla personalizada
         if self.editing_seed:
             if event.key in (pygame.K_RETURN, pygame.K_KP_ENTER):
                 self.editing_seed = False
@@ -915,7 +903,7 @@ class SandboxAppShell:
                     self.seed_buffer += ch
             return True
 
-        # 3. Edición de ID del paciente
+        # Edición de ID del paciente
         if self.editing_patient:
             if event.key in (pygame.K_RETURN, pygame.K_KP_ENTER):
                 self._commit_patient_edit()
@@ -930,7 +918,7 @@ class SandboxAppShell:
                     self.patient_buffer += ch
             return True
 
-        # 4. Atajos globales cuando no hay campos de texto activos
+        # Atajos globales cuando no hay campos de texto activos
         if not self.game.saving_new_env and self.game.editing_field is None:
             if event.key == pygame.K_t:
                 self._dispatch_action("TOGGLE_TELEMETRY_POPUP", None)

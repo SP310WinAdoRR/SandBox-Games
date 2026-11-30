@@ -1,11 +1,5 @@
 #!/usr/bin/env python3
-"""
-Lanzador directo en Modo Emulador Interactivo ('test_emulator.py').
-
-Comparte exactamente el mismo Menú de Inicio Real, Panel de Telemetría Clínica
-(acoplado y Pop-up), Ajustes con Semilla Personalizada y proyección por defecto
-en el segundo monitor a través de 'PygameApplicationRunner'.
-"""
+"""Lanzador interactivo del emulador de arena con ratón."""
 from __future__ import annotations
 import argparse
 import os

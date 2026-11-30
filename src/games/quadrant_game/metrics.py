@@ -1,10 +1,4 @@
-"""
-Módulo de Telemetría y Métricas Clínicas ('games.quadrant_game.metrics').
-
-Gestiona el registro cuantitativo del desempeño psicomotor de los pacientes,
-la agregación de estadísticas de sesión (evitando duplicar el conteo de rondas
-en niveles multicapa) y la exportación de reportes clínicos JSON y CSV.
-"""
+"""Registro de metas y exportación de resultados por sesión en CSV y JSON."""
 from __future__ import annotations
 import csv
 import json

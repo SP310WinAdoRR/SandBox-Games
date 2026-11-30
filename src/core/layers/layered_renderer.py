@@ -1,10 +1,4 @@
-"""
-Segundo Modo de Renderizado del Motor en Python ('LayeredRendererMixin').
-
-Optimizado para 60+ FPS sostenidos en resoluciones HD/FullHD eliminando asignaciones
-por fotograma de superficies 'SRCALPHA' de pantalla completa, cacheando sprites de cursor,
-reutilizando buffers de telemetría y cuantizando el tintado de siluetas en escalones de 5%.
-"""
+"""Composición de capas y relieve para la proyección y la vista del operador."""
 from __future__ import annotations
 import pygame
 from .raster_layer import ContinuousSandMap, RasterMaskLayer, LayerEvaluationResult
@@ -122,23 +116,23 @@ class LayeredRendererMixin:
         """Renderiza la vista proyectada continua (Modo 2) sin asignaciones por fotograma."""
         width, height = surface.get_size()
 
-        # 1. Siluetas geométricas estáticas cacheadas
+        # Siluetas geométricas estáticas cacheadas
         if self.active_composite_shape is not None and hasattr(self.active_composite_shape, "render"):
             self.active_composite_shape.render(surface, draw_hud_bar=False)
         else:
             surface.fill((0, 184, 220))
 
-        # 2. Relieve translúcido LUT recortado al área activa de arena
+        # Relieve translúcido LUT recortado al área activa de arena
         self.sand_map.blit_relief_overlay(surface, flat_tolerance_mm=flat_tolerance_mm)
 
-        # 3. Superposiciones ligeras con surface-alpha (mucho más rápido en SDL2 que SRCALPHA full-screen)
+        # Superposiciones de estado con opacidad uniforme.
         if is_round_won:
             surface.blit(self._get_state_overlay(width, height, "WON"), (0, 0))
 
         if is_prepare_flat:
             surface.blit(self._get_state_overlay(width, height, "PREP"), (0, 0))
 
-        # 4. Sprite compacto cacheado del cursor de pincel (~3,600 px en vez de 2,073,600 px)
+        # El cursor reutiliza un sprite del tamaño del pincel.
         if is_emulator and self.brush_cursor is not None:
             bx_norm, by_norm, br_norm, b_btn = self.brush_cursor
             if 0.0 <= bx_norm <= 1.0 and 0.0 <= by_norm <= 1.0:
